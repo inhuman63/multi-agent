@@ -1,0 +1,45 @@
+import asyncio
+import os
+import sys
+
+import yaml
+
+from channels import Console, Telegram, find_chat_id
+from manager import Manager
+from router import Router
+
+
+def load_env(path=".env"):
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
+async def main():
+    load_env()
+    token = os.getenv("TELEGRAM_TOKEN")
+    if "--chat-id" in sys.argv:
+        return await find_chat_id(token)
+
+    cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+    holder = {}
+    commands = {"/status": lambda: holder["router"].status()}
+    chan = Telegram(token, os.getenv("TELEGRAM_CHAT_ID"), commands) if token else Console()
+    router = holder["router"] = Router(cfg, notify=chan.send)
+    manager = Manager(cfg, router, chan)
+
+    asyncio.create_task(chan.poll())
+    await chan.send("Manager online. Task pathao. (/status diye key health dekho)")
+    while True:
+        goal = await chan.next_goal()
+        try:
+            await manager.handle(goal)
+        except Exception as e:
+            await chan.send(f"❌ Error: {e}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

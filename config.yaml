@@ -1,0 +1,57 @@
+# Every provider here must speak the OpenAI-style /chat/completions API
+# (Gemini, Groq, OpenRouter, Cerebras, Mistral, DeepSeek, Z.ai/GLM ... all do).
+# keys_env = env var in .env holding comma-separated keys, one per Gmail account.
+max_parallel: 4          # simultaneous LLM calls (lower = fewer 429s)
+max_tasks: 6
+manager_role: manager
+
+providers:
+  gemini:
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    keys_env: GEMINI_KEYS
+  groq:
+    base_url: https://api.groq.com/openai/v1
+    keys_env: GROQ_KEYS
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    keys_env: OPENROUTER_KEYS
+  # Add DeepSeek / GLM wherever you get free access, same shape:
+  # deepseek:
+  #   base_url: <their OpenAI-compatible base url>
+  #   keys_env: DEEPSEEK_KEYS
+  # glm:
+  #   base_url: <their OpenAI-compatible base url>
+  #   keys_env: GLM_KEYS
+
+# role -> models in priority order, written "provider/model-id".
+# These ids are EXAMPLES. Copy the exact ids from each provider's dashboard
+# (put your deepseek v4 / glm 5.3 ids here). A wrong id is just skipped.
+roles:
+  manager:  ["gemini/gemini-2.5-flash", "openrouter/deepseek/deepseek-chat-v3.1:free", "groq/llama-3.3-70b-versatile"]
+  research: ["gemini/gemini-2.5-flash", "groq/llama-3.3-70b-versatile", "openrouter/deepseek/deepseek-chat-v3.1:free"]
+  coder:    ["openrouter/deepseek/deepseek-chat-v3.1:free", "gemini/gemini-2.5-flash", "groq/llama-3.3-70b-versatile"]
+  writer:   ["groq/llama-3.3-70b-versatile", "gemini/gemini-2.5-flash"]
+  # reviewer: use a DIFFERENT model family from coder so it catches its mistakes
+  reviewer: ["groq/llama-3.3-70b-versatile", "gemini/gemini-2.5-flash", "openrouter/deepseek/deepseek-chat-v3.1:free"]
+
+departments:
+  research:
+    role: research
+    max_workers: 3
+    description: finds information, compares options, summarises sources
+    system: You are a careful researcher. Be factual, say what you are unsure about, no fluff.
+  coding:
+    role: coder
+    max_workers: 3
+    description: writes, fixes and explains code; designs software
+    system: You are a senior software engineer. Produce complete, runnable code with brief notes.
+  writing:
+    role: writer
+    max_workers: 2
+    description: drafts documents, reports, emails, explanations
+    system: You are a clear, direct writer. Match the user's language and tone.
+  review:
+    role: reviewer
+    reviewer: true
+    description: checks everything before it reaches the user
+    system: You are a strict reviewer. Find real errors and gaps; do not nitpick style.
