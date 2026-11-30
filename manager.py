@@ -84,6 +84,7 @@ class Manager:
     async def handle(self, goal):
         run = time.strftime("%Y%m%d-%H%M%S")
         os.makedirs(f"{self.outdir}/{run}", exist_ok=True)
+        n_search0 = len(self.search.log) if self.search else 0
         plan = await self.plan(goal)
         if "direct_reply" in plan:
             await self.chan.send(plan["direct_reply"])
@@ -110,13 +111,17 @@ class Manager:
         final = await self.agent(
             self.cfg.get("manager_role", "manager"),
             "You are the manager. Write the final deliverable for the user, in the language AND script the user wrote in (Banglish stays Banglish, not Bengali script; code and technical terms stay English). "
-            "Merge the department work, fix reviewer issues if you can, and state honestly "
+            "Merge the department work, keep the source URLs next to facts that came from research, fix reviewer issues if you can, and state honestly "
             "anything that is still unresolved. Be direct, no filler.",
             f"User goal:\n{goal}\n\nDepartment results:\n{report}\n\nReviewer verdict:\n{review or 'none'}")
 
+        used = self.search.log[n_search0:] if self.search else []
+        if self.search:
+            await self.chan.send(f"🔍 {len(used)} web search" + ("es" if len(used) != 1 else "") + " use hoyeche")
         path = f"{self.outdir}/{run}/result.md"
         with open(path, "w", encoding="utf-8") as f:
-            f.write(f"# {goal}\n\n{final}\n\n---\n\n## Raw department output\n\n{report}\n")
+            f.write(f"# {goal}\n\n{final}\n\n---\n\n## Web searches used\n\n"
+                    + ("\n".join(f"- {q}" for q in used) or "none") + f"\n\n## Raw department output\n\n{report}\n")
         await self.chan.send("✅ Done.\n\n" + clip(final, 3500))
         await self.chan.send_file(path)
 

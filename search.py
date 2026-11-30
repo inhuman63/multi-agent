@@ -28,7 +28,7 @@ class Search:
         self.notify = notify
         vals = [v.strip() for v in os.getenv(c.get("keys_env", "TAVILY_KEYS"), "").split(",") if v.strip()]
         self.keys = [_Key(v, f"tavily#{i + 1}") for i, v in enumerate(vals)]
-        self.rr, self.cache = 0, {}
+        self.rr, self.cache, self.log = 0, {}, []  # log = every query asked, for transparency
         self.http = httpx.AsyncClient(timeout=30)
 
     def has_keys(self):
@@ -43,6 +43,7 @@ class Search:
 
     async def query(self, q):
         q = q.strip()[:300]
+        self.log.append(q)
         if q in self.cache:  # parallel workers often ask the same thing; don't pay twice
             return self.cache[q]
         out = await self._search(q)

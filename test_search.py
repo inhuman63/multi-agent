@@ -24,7 +24,11 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, {"results": [{"title": "OWM pricing", "url": "https://openweathermap.org/price", "content": "Free: 60 calls/min, 1,000,000 calls/month"}]})
         msgs = body["messages"]
         seen.append(msgs[-1]["content"])
-        if "You can search the web" in msgs[0]["content"] and "SEARCH RESULTS" not in msgs[-1]["content"]:
+        if "manager of an agent team" in msgs[0]["content"]:
+            out = json.dumps({"tasks": [{"id": 1, "dept": "research", "title": "r", "instruction": "compare", "depends_on": []}]})
+        elif "strict reviewer" in msgs[0]["content"]:
+            out = "PASS"
+        elif "You can search the web" in msgs[0]["content"] and "SEARCH RESULTS" not in msgs[-1]["content"]:
             out = "SEARCH: openweathermap free tier limits"
         elif "SEARCH RESULTS" in msgs[-1]["content"]:
             out = "OpenWeatherMap free: 1,000,000 calls/month (https://openweathermap.org/price)"
@@ -39,6 +43,7 @@ os.environ.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", FAKE_KEYS="k", TAV
 class Chan:
     async def send(self, t): print("[chan]", t)
     async def ask(self, q): return ""
+    async def send_file(self, p): pass
 
 async def main():
     cfg = yaml.safe_load(open("config.yaml"))
@@ -62,6 +67,13 @@ async def main():
     assert out2 == "no search used"
     print(s.status(), hits)
     assert hits["tbad"] == 1 and hits["tgood"] >= 1
+    # full run through handle(): searches must be reported and saved in result.md
+    s2 = Search(cfg, notify=chan.send)
+    m2 = Manager(cfg, Router(cfg, notify=chan.send), chan, outdir="/tmp/o3", db="/tmp/t3.db", search=s2)
+    await m2.handle("compare weather apis")
+    import glob
+    md = open(sorted(glob.glob("/tmp/o3/*/result.md"))[-1]).read()
+    assert "## Web searches used" in md and "openweathermap free tier limits" in md, md[-600:]
     # every key dead/limited -> graceful note, no crash
     for k in s.keys: k.dead = True
     from search import UNAVAILABLE
