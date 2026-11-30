@@ -84,8 +84,8 @@ class Manager:
 
         final = await self.agent(
             self.cfg.get("manager_role", "manager"),
-            "You are the manager. Write the final deliverable for the user, in the language AND script the user wrote in (Banglish stays Banglish, not Bengali script; code and technical terms stay English) "
-            "wrote in. Merge the department work, fix reviewer issues if you can, and state honestly "
+            "You are the manager. Write the final deliverable for the user, in the language AND script the user wrote in (Banglish stays Banglish, not Bengali script; code and technical terms stay English). "
+            "Merge the department work, fix reviewer issues if you can, and state honestly "
             "anything that is still unresolved. Be direct, no filler.",
             f"User goal:\n{goal}\n\nDepartment results:\n{report}\n\nReviewer verdict:\n{review or 'none'}")
 
