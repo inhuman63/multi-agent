@@ -7,6 +7,7 @@ import yaml
 from channels import Console, Telegram, find_chat_id
 from manager import Manager
 from router import Router
+from search import Search
 
 
 def load_env(path=".env"):
@@ -26,10 +27,11 @@ async def main():
 
     cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
     holder = {}
-    commands = {"/status": lambda: holder["router"].status()}
+    commands = {"/status": lambda: holder["router"].status() + "\n" + holder["search"].status()}
     chan = Telegram(token, os.getenv("TELEGRAM_CHAT_ID"), commands) if token else Console()
     router = holder["router"] = Router(cfg, notify=chan.send)
-    manager = Manager(cfg, router, chan)
+    search = holder["search"] = Search(cfg, notify=chan.send)
+    manager = Manager(cfg, router, chan, search=search)
 
     asyncio.create_task(chan.poll())
     await chan.send("Manager online. Task pathao. (/status diye key health dekho)")

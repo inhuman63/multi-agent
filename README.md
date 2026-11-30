@@ -17,6 +17,12 @@ No TELEGRAM_TOKEN = chat in the terminal instead (good for first test).
 - Everything exhausted -> manager tells you and waits for the soonest key to recover.
 - Telegram /status shows live / cooling / dead keys per provider.
 
+## Web search (Tavily)
+- Departments with `search: true` in config.yaml (research by default) can search the web: the agent replies `SEARCH: <query>`, gets results, then answers with source URLs.
+- TAVILY_KEYS in .env, comma-separated, rotated like the LLM keys. Dead/limited keys are skipped; if all fail the agent answers and marks facts as unverified.
+- Same query in one run is cached (no double credit). Budget: max_searches per worker x workers per research task.
+- /status shows Tavily key health too.
+
 ## Where to edit
 - config.yaml: providers, model ids per role, departments, number of workers.
 - Add a department = add a block under `departments` (+ a role under `roles`).

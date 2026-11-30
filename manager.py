@@ -15,6 +15,13 @@ import sqlite3
 import time
 
 ASK = "ASK_USER:"
+SEARCH = "SEARCH:"
+SEARCH_RULE = (
+    "\nYou can search the web. To search, reply with ONE line: `SEARCH: <short specific query>` "
+    "and you will get results (max {n} searches). Today is {today}. Search for anything that can "
+    "be outdated: prices, limits, versions, current status. Cite the source URL next to facts you "
+    "took from results. When you have enough, write your final answer with NO SEARCH line."
+)
 ASK_RULE = (
     "\nIf you cannot continue without something only the human can give (an API key, a login, "
     "a permission, a decision), reply with ONE line: `ASK_USER: <your question>`. "
@@ -35,24 +42,42 @@ def extract_json(text):
 
 
 class Manager:
-    def __init__(self, cfg, router, chan, outdir="outputs", db="agent_team.db"):
-        self.cfg, self.router, self.chan = cfg, router, chan
+    def __init__(self, cfg, router, chan, outdir="outputs", db="agent_team.db", search=None):
+        self.cfg, self.router, self.chan, self.search = cfg, router, chan, search
         self.depts = cfg["departments"]
         self.outdir = outdir
         self.db = sqlite3.connect(db)
         self.db.execute("CREATE TABLE IF NOT EXISTS tasks(run TEXT, tid INT, dept TEXT, title TEXT, status TEXT, result TEXT)")
 
     # ---------- one LLM call, with the ask-the-human loop ----------
-    async def agent(self, role, system, user):
-        msgs = [{"role": "system", "content": system + ASK_RULE}, {"role": "user", "content": user}]
+    async def agent(self, role, system, user, search=False):
+        use_search = bool(search and self.search and self.search.has_keys())
+        max_s = self.cfg.get("max_searches", 3)
+        system += ASK_RULE
+        if use_search:
+            system += SEARCH_RULE.format(n=max_s, today=time.strftime("%Y-%m-%d"))
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        asks = searches = 0
         out = ""
-        for _ in range(3):
+        for _ in range(12):
             out = await self.router.complete(role, msgs)
-            if not out.lstrip().startswith(ASK):
-                return out
-            q = out.lstrip()[len(ASK):].strip()
-            ans = await self.chan.ask(q)
-            msgs += [{"role": "assistant", "content": out}, {"role": "user", "content": f"Human answered: {ans}"}]
+            head = out.lstrip()
+            if head.startswith(ASK) and asks < 3:
+                asks += 1
+                ans = await self.chan.ask(head[len(ASK):].strip())
+                msgs += [{"role": "assistant", "content": out}, {"role": "user", "content": f"Human answered: {ans}"}]
+                continue
+            if use_search and head.startswith(SEARCH):
+                msgs.append({"role": "assistant", "content": out})
+                if searches >= max_s:
+                    msgs.append({"role": "user", "content": "Search limit reached. Write your final answer now with what you have."})
+                else:
+                    searches += 1
+                    q = head[len(SEARCH):].split("\n", 1)[0].strip()
+                    res = await self.search.query(q)
+                    msgs.append({"role": "user", "content": f"SEARCH RESULTS for '{q}':\n{res}\n\nSearch again only if truly needed; otherwise write your answer now."})
+                continue
+            return out
         return out
 
     # ---------- main entry ----------
@@ -165,10 +190,11 @@ class Manager:
             self.agent(d["role"], d["system"] + f"\nYou are worker {i + 1} of {len(subs)}.",
                        base + f"\n\nYOUR SUBTASK: {s['instruction']}"
                        + ("\nDo ONLY this subtask. Do not rewrite or repeat other parts of the project."
-                          if len(subs) > 1 else ""))
+                          if len(subs) > 1 else ""),
+                       search=d.get("search"))
             for i, s in enumerate(subs)))
         if len(results) == 1:
             return results[0]
         joined = "\n\n".join(f"[Worker {i + 1}]\n{clip(r, 4000)}" for i, r in enumerate(results))
         return await self.agent(d["role"], d["system"] + "\nYou are the department lead.",
-                                base + f"\n\nMerge the workers' outputs into one coherent result:\n{joined}")
+                                base + f"\n\nMerge the workers' outputs into one coherent result (keep source URLs):\n{joined}")

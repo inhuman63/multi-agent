@@ -4,6 +4,13 @@
 max_parallel: 4          # simultaneous LLM calls (lower = fewer 429s)
 max_tasks: 6
 manager_role: manager
+max_searches: 3          # web searches per worker (1 Tavily credit each, basic depth)
+
+# Web search for agents whose department has `search: true`.
+search:
+  keys_env: TAVILY_KEYS  # comma-separated, one key per account (free tier ~1000 credits/month each)
+  max_results: 5
+  depth: basic
 
 providers:
   gemini:
@@ -37,6 +44,7 @@ roles:
 departments:
   research:
     role: research
+    search: true
     max_workers: 3
     description: finds information, compares options, summarises sources
     system: You are a careful researcher. Be factual, say what you are unsure about, no fluff.
