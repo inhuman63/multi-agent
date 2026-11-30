@@ -23,6 +23,26 @@ No TELEGRAM_TOKEN = chat in the terminal instead (good for first test).
 - Same query in one run is cached (no double credit). Budget: max_searches per worker x workers per research task.
 - /status shows Tavily key health too.
 
+## Autopilot (daily autonomous worker)
+You give instructions on Telegram; the agent works through them during work hours and opens one PR per item.
+
+Setup:
+1. Make a DEDICATED clone for it (the agent may `git reset --hard` / `git clean` its own `agent/*` branch there):
+   `git clone https://github.com/<you>/<repo> ~/agent-work/<repo>`; make sure `git push` works there without a prompt (credential helper / SSH key). Optional: install `gh` and run `gh auth login` so PRs are opened automatically; otherwise you get a compare link.
+2. In config.yaml: `autopilot.enabled: true`, fix `projects.<name>.path`, set `work_hours`, `max_items_per_day`.
+3. Strongly recommended: `sandbox_docker_image: "python:3.12-slim"` so agent commands run in a throwaway container.
+
+Telegram commands:
+- `/work [project] <instruction>`: planner splits it into small backlog items (code / research / docs)
+- `/backlog`, `/today`, `/status`, `/pause`, `/resume`, `/skip <id>`, `/retry <id>`
+
+Per item: new `agent/<date>-<id>-<slug>` branch -> code loop (read/write/run/search) -> pytest if tests exist -> reviewer -> secret scan -> commit -> push -> PR. Reviewer/test problems = draft PR.
+
+Enforced in code: only `agent/*` branches are pushed (never main); refuses to commit `.env`/keys or any text matching your real API keys; file tools cannot leave the folder, touch `.git`, or delete; commands are allowlisted, run without a shell, with API keys removed from their environment. Not a true sandbox without Docker: a Python script the agent writes can still do what your OS user can do.
+
+## Checks (offline, no real API needed)
+`python check_flow.py`, `python check_search.py`, `python check_autopilot.py`
+
 ## Where to edit
 - config.yaml: providers, model ids per role, departments, number of workers.
 - Add a department = add a block under `departments` (+ a role under `roles`).

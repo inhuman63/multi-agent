@@ -63,3 +63,24 @@ departments:
     reviewer: true
     description: checks everything before it reaches the user
     system: You are a strict reviewer. Find real errors and gaps; do not nitpick style.
+
+# Autonomous daily worker: /work <instruction> on Telegram -> backlog -> one branch + PR per item.
+# Pushes ONLY agent/* branches (never the default branch). Use a DEDICATED clone: the agent may
+# `git reset --hard` / `git clean` its own agent/* branch there.
+autopilot:
+  enabled: false           # set true after you cloned the project and checked the paths below
+  work_hours: "09:00-23:00"   # machine local time; outside this it only waits
+  summary_time: "22:30"       # daily summary message
+  max_items_per_day: 6
+  between_items_sec: 180
+  idle_poll_sec: 30
+  max_steps: 25               # tool steps per item
+  max_searches_per_item: 4
+  limit_backoff_sec: 1800     # wait this long when all free keys are exhausted
+  branch_prefix: "agent/"
+  default_branch: main
+  sandbox_docker_image: ""    # e.g. "python:3.12-slim": strongly recommended, runs every command in a throwaway container
+  docker_network: bridge
+  projects:
+    multi-agent:
+      path: ~/agent-work/multi-agent   # git clone https://github.com/inhuman63/multi-agent ~/agent-work/multi-agent

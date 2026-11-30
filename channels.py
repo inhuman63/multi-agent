@@ -28,7 +28,7 @@ class Telegram:
     def __init__(self, token, chat_id, commands=None):
         self.base = f"https://api.telegram.org/bot{token}"
         self.chat_id = int(chat_id) if chat_id else None
-        self.commands = commands or {}  # "/status" -> fn() -> str
+        self.commands = commands if commands is not None else {}  # "/status" -> fn(text) -> str
         self.http = httpx.AsyncClient(timeout=70)
         self.inbox = asyncio.Queue()
         self._waiter = None
@@ -71,9 +71,12 @@ class Telegram:
                     text = m.get("text")
                     if not text or m.get("chat", {}).get("id") != self.chat_id:
                         continue  # ignore everyone except you
-                    cmd = text.split()[0]
+                    cmd = text.split()[0].split("@")[0].lower()  # "/status@MyBot" -> "/status"
                     if cmd in self.commands:
-                        await self.send(self.commands[cmd]())
+                        res = self.commands[cmd](text)  # handlers get the full text, may be async
+                        if asyncio.iscoroutine(res):
+                            res = await res
+                        await self.send(res)
                     elif self._waiter and not self._waiter.done():
                         self._waiter.set_result(text)
                     else:

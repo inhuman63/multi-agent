@@ -6,6 +6,7 @@ import yaml
 
 from channels import Console, Telegram, find_chat_id
 from manager import Manager
+from autopilot import Autopilot
 from router import Router
 from search import Search
 
@@ -27,14 +28,25 @@ async def main():
 
     cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
     holder = {}
-    commands = {"/status": lambda: holder["router"].status() + "\n" + holder["search"].status()}
+    commands = {"/status": lambda t: "\n".join(
+        [holder["router"].status(), holder["search"].status()]
+        + ([holder["ap"].status()] if "ap" in holder else []))}
     chan = Telegram(token, os.getenv("TELEGRAM_CHAT_ID"), commands) if token else Console()
     router = holder["router"] = Router(cfg, notify=chan.send)
     search = holder["search"] = Search(cfg, notify=chan.send)
     manager = Manager(cfg, router, chan, search=search)
 
+    if cfg.get("autopilot", {}).get("enabled"):
+        if token:
+            holder["ap"] = Autopilot(cfg, router, chan, search=search)
+            commands.update(holder["ap"].commands())
+            asyncio.create_task(holder["ap"].run_forever())
+        else:
+            print("autopilot needs Telegram (set TELEGRAM_TOKEN); skipping it.")
+
     asyncio.create_task(chan.poll())
-    await chan.send("Manager online. Task pathao. (/status diye key health dekho)")
+    await chan.send("Manager online. Task pathao. (/status key health, /work kaj dao, /backlog, /today)"
+                    if "ap" in holder else "Manager online. Task pathao. (/status diye key health dekho)")
     while True:
         goal = await chan.next_goal()
         try:
