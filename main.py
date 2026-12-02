@@ -4,9 +4,10 @@ import sys
 
 import yaml
 
-from channels import Console, Telegram, find_chat_id
+from channels import Console, Fanout, Telegram, find_chat_id
 from manager import Manager
 from autopilot import Autopilot
+from events import Bus, NullBus
 from router import Router
 from search import Search
 
@@ -31,18 +32,29 @@ async def main():
     commands = {"/status": lambda t: "\n".join(
         [holder["router"].status(), holder["search"].status()]
         + ([holder["ap"].status()] if "ap" in holder else []))}
-    chan = Telegram(token, os.getenv("TELEGRAM_CHAT_ID"), commands) if token else Console()
+    web_on = bool(cfg.get("web", {}).get("enabled"))
+    bus = Bus(cfg) if web_on else NullBus()
+    tg = Telegram(token, os.getenv("TELEGRAM_CHAT_ID"), commands) if token else None
+    if web_on:
+        chan = Fanout(tg, bus, commands)  # Telegram + browser, first answer wins
+    else:
+        chan = tg or Console()
     router = holder["router"] = Router(cfg, notify=chan.send)
+    router.bus = bus
     search = holder["search"] = Search(cfg, notify=chan.send)
-    manager = Manager(cfg, router, chan, search=search)
+    manager = Manager(cfg, router, chan, search=search, bus=bus)
 
     if cfg.get("autopilot", {}).get("enabled"):
-        if token:
-            holder["ap"] = Autopilot(cfg, router, chan, search=search)
+        if token or web_on:
+            holder["ap"] = Autopilot(cfg, router, chan, search=search, bus=bus)
             commands.update(holder["ap"].commands())
             asyncio.create_task(holder["ap"].run_forever())
         else:
-            print("autopilot needs Telegram (set TELEGRAM_TOKEN); skipping it.")
+            print("autopilot needs Telegram (TELEGRAM_TOKEN) or the web UI (web.enabled); skipping it.")
+
+    if web_on:
+        from server import start_web
+        await start_web(bus, chan, cfg, outdir=manager.outdir, router=router, search=search)
 
     asyncio.create_task(chan.poll())
     await chan.send("Manager online. Task pathao. (/status key health, /work kaj dao, /backlog, /today)"

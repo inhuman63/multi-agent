@@ -52,3 +52,15 @@ Enforced in code: only `agent/*` branches are pushed (never main); refuses to co
 - Jobs run one at a time; new Telegram messages queue up.
 - Parallel workers may each ask you a question separately.
 - A crash mid-job does not resume (finished tasks are logged in agent_team.db).
+
+## Office UI (web)
+A browser view of the team: departments are glass-walled rooms, every agent has a desk, you write memos from the Founder's office, and sticky notes fly between desks as work is delegated. Tasks, progress, deliverables and key health show on the side.
+
+1. `pip install aiohttp`
+2. In `config.yaml` set `web: {enabled: true}`
+3. Run `python main.py`, then open http://localhost:8787
+
+- Works alongside Telegram. Tasks, asks ("which key do I use?") and results go to both; the first reply wins.
+- Safety: binds to 127.0.0.1 only, per-start random token, Host-header check against DNS rebinding. Do not change `host` to 0.0.0.0 or add `allowed_hosts` unless you trust the network.
+- `web/index.html` also runs on its own as a demo (open the file, no server needed).
+- Checks: `python check_web.py`.

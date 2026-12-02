@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InHumanZ &amp; Co. Agent Office</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --sign:"Barlow Condensed","Arial Narrow","Roboto Condensed",system-ui,sans-serif;
+  --body:"Public Sans",system-ui,"Segoe UI",sans-serif;
+  --page:#e7ecf1; --carpet:#cdd5de; --carpet-line:#c3ccd6; --room-floor:#dde3ea; --glass:#ffffff;
+  --wall:#a9b5c2; --ink:#15212f; --ink-2:#47576b; --ink-3:#718196; --desk:#f4f6f9; --desk-edge:#a8b4c1;
+  --panel:#fbfcfd; --line:#d9e0e8; --note:#ffe066; --note-ink:#3b2f00;
+  --live:#1f9d63; --think:#e69a00; --ask:#2d7ff9; --err:#d64545; --shadow:rgba(21,33,47,.14);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --page:#0f151c; --carpet:#1b2531; --carpet-line:#202c39; --room-floor:#222e3b; --glass:#35465a;
+    --wall:#4a5c70; --ink:#e8eef5; --ink-2:#b0bccb; --ink-3:#8493a6; --desk:#2c3a4a; --desk-edge:#51647a;
+    --panel:#141c25; --line:#2a3745; --note:#f3d34f; --note-ink:#2f2600; --shadow:rgba(0,0,0,.45);
+  }
+}
+*{box-sizing:border-box}
+html{background:var(--page)}
+body{margin:0;font:400 14px/1.45 var(--body);color:var(--ink);background:var(--page);min-height:100vh}
+button,textarea,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--ask);outline-offset:2px}
+[hidden]{display:none!important}
+
+/* ---------- top bar ---------- */
+.top{display:flex;align-items:center;gap:20px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30}
+.brand{display:flex;align-items:center;gap:10px;margin-right:auto}
+.brand i{width:26px;height:26px;border-radius:4px;background:var(--ink);position:relative;flex:none}
+.brand i::before,.brand i::after{content:"";position:absolute;background:var(--note);border-radius:1px}
+.brand i::before{left:5px;top:5px;width:9px;height:9px}
+.brand i::after{right:5px;bottom:5px;width:9px;height:9px;background:var(--panel)}
+.brand h1{margin:0;font:700 24px/1 var(--sign);letter-spacing:.01em}
+.keys{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.key{display:inline-flex;align-items:center;gap:6px;padding:3px 9px 3px 7px;border:1px solid var(--line);border-radius:99px;font-size:12px;color:var(--ink-2);background:var(--panel)}
+.key i{width:8px;height:8px;border-radius:50%;background:var(--live)}
+.key.cool i{background:var(--think)} .key.dead i{background:var(--err)}
+.key b{font-weight:600;color:var(--ink)}
+.clock{font:600 20px/1 var(--sign);min-width:50px;text-align:right;color:var(--ink-2)}
+.conn{font-size:12px;font-weight:600;padding:4px 10px;border-radius:99px;background:var(--ink);color:var(--panel)}
+.conn[data-m="live"]{background:var(--live);color:#fff}
+.conn[data-m="lost"]{background:var(--err);color:#fff}
+.banner{padding:8px 20px;background:var(--note);color:var(--note-ink);font-size:13px;font-weight:500}
+
+/* ---------- layout ---------- */
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:0;align-items:start}
+.floor{position:relative;margin:18px 0 18px 18px;padding:18px;border-radius:8px;
+  background:
+    linear-gradient(var(--carpet-line) 1px,transparent 1px) 0 0/44px 44px,
+    linear-gradient(90deg,var(--carpet-line) 1px,transparent 1px) 0 0/44px 44px,var(--carpet);
+  box-shadow:0 0 0 3px var(--glass),0 0 0 4px var(--wall),0 14px 30px var(--shadow);display:grid;gap:18px}
+.suite{display:grid;grid-template-columns:minmax(300px,1.15fr) minmax(260px,.85fr);gap:18px}
+.rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(390px,1fr));gap:18px}
+
+/* ---------- rooms (glass walls) ---------- */
+.room{position:relative;border-radius:6px;padding:12px 14px 10px;
+  background:color-mix(in srgb,var(--c,#888) 9%,var(--room-floor));
+  box-shadow:inset 0 0 0 2px var(--glass),0 0 0 1px var(--wall),0 6px 14px var(--shadow)}
+.room.plain{--c:#8aa0b8}
+.rhead{display:flex;align-items:baseline;gap:10px;margin-bottom:2px;min-height:30px}
+.door{font:700 23px/1 var(--sign);display:flex;align-items:center;gap:8px;letter-spacing:.01em}
+.door::before{content:"";width:10px;height:18px;border-radius:2px;background:var(--c,var(--ink))}
+.rmeta{margin-left:auto;font-size:12px;color:var(--ink-2);text-align:right;max-width:55%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rbar{height:3px;background:color-mix(in srgb,var(--c,#888) 18%,transparent);border-radius:2px;margin-bottom:6px;overflow:hidden}
+.rbar i{display:block;height:100%;width:0;background:var(--c,var(--ink));transition:width .6s ease}
+.staff{display:flex;flex-wrap:wrap;gap:0 12px;align-items:flex-end;padding-top:16px}
+
+/* ---------- desks, seen from above ---------- */
+.desk{position:relative;width:132px;padding-top:30px;display:flex;flex-direction:column;align-items:center}
+.desk.lead{width:158px}
+.tbl{position:relative;width:116px;height:46px;background:var(--desk);border:1px solid var(--desk-edge);border-radius:3px;box-shadow:0 2px 0 var(--desk-edge)}
+.lead .tbl{width:142px}
+.mon{position:absolute;top:6px;left:50%;width:42px;height:6px;margin-left:-21px;border-radius:2px;background:#2a3542}
+.lead .mon{width:30px;margin-left:-34px}
+.lead .mon.two{display:block;margin-left:4px}
+.mon.two{display:none}
+.kb{position:absolute;bottom:6px;left:50%;width:30px;height:8px;margin-left:-15px;border-radius:2px;background:color-mix(in srgb,var(--desk-edge) 55%,var(--desk))}
+.mug{position:absolute;right:9px;bottom:8px;width:9px;height:9px;border-radius:50%;background:var(--c,#888);opacity:.8}
+.person{position:relative;z-index:2;margin-top:-13px}
+.av{position:relative;width:38px;height:38px;border-radius:50%;background:var(--c,var(--ink));color:#fff;display:grid;place-items:center;font:700 15px/1 var(--sign);letter-spacing:.03em;box-shadow:0 2px 4px var(--shadow)}
+.av::before{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid color-mix(in srgb,var(--ink-3) 35%,transparent)}
+.av::after{content:"";position:absolute;right:-7px;top:-7px;min-width:17px;height:17px;border-radius:9px;font:700 11px/17px var(--body);text-align:center;color:#fff;display:none}
+.tag{margin-top:5px;text-align:center;line-height:1.1}
+.tag b{display:block;font:600 16px/1 var(--sign)}
+.tag span{font-size:11px;color:var(--ink-3)}
+.bub{position:absolute;bottom:calc(100% - 28px);left:50%;transform:translateX(-50%);z-index:8;width:max-content;max-width:176px;padding:4px 9px;border-radius:9px 9px 9px 2px;font-size:12px;line-height:1.3;background:var(--panel);border:1px solid var(--line);box-shadow:0 4px 10px var(--shadow);pointer-events:none}
+.desk.lead .bub{bottom:calc(100% - 28px)}
+
+/* desk states */
+.desk[data-status="thinking"] .av::before{border-color:var(--think);animation:pulse 1.2s ease-in-out infinite}
+.desk[data-status="thinking"] .mon{background:var(--think);animation:blink 1.2s steps(2) infinite}
+.desk[data-status="working"] .av::before{border:2px solid transparent;border-top-color:var(--c);border-right-color:var(--c);animation:spin 1s linear infinite}
+.desk[data-status="working"] .mon{background:var(--c);box-shadow:0 0 10px var(--c)}
+.desk[data-status="waiting"] .av::before{border-color:var(--ask);animation:pulse 1s ease-in-out infinite}
+.desk[data-status="waiting"] .mon{background:var(--ask)}
+.desk[data-status="done"] .av::before{border-color:var(--live)}
+.desk[data-status="done"] .av::after{display:block;content:"\2713";background:var(--live)}
+.desk[data-status="error"] .av::before{border-color:var(--err)}
+.desk[data-status="error"] .av::after{display:block;content:"!";background:var(--err)}
+.desk[data-status="waiting"] .av::after{display:block;content:"?";background:var(--ask)}
+.desk.got .av{animation:bump .5s ease}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{50%{transform:scale(1.12);opacity:.55}}
+@keyframes blink{50%{opacity:.35}}
+@keyframes bump{40%{transform:scale(1.14)}}
+
+/* ---------- founder's office ---------- */
+.fdesk{display:grid;gap:10px}
+.memo{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 12px 12px;box-shadow:0 2px 0 var(--desk-edge),0 8px 16px var(--shadow);transform:rotate(-.5deg)}
+.memo label{display:block;font:700 19px/1 var(--sign);margin-bottom:6px}
+.memo textarea{display:block;width:100%;min-height:78px;resize:vertical;border:1px solid var(--line);border-radius:3px;padding:8px 9px;background:var(--page);line-height:1.4}
+.memo .row{display:flex;align-items:center;gap:10px;margin-top:8px}
+.memo small{color:var(--ink-3);font-size:12px}
+.btn{margin-left:auto;border:0;border-radius:3px;padding:8px 16px;background:var(--ink);color:var(--panel);font-weight:600;cursor:pointer}
+.btn:hover{filter:brightness(1.15)} .btn:disabled{opacity:.5;cursor:default}
+.asks{display:grid;gap:8px}
+.ask{background:var(--note);color:var(--note-ink);padding:10px 12px;border-radius:1px 1px 8px 1px;box-shadow:0 1px 0 #d9b92f,0 8px 14px var(--shadow);transform:rotate(.7deg)}
+.ask b{font:700 18px/1.1 var(--sign);display:block;margin-bottom:6px}
+.ask form{display:flex;gap:6px;margin-top:8px}
+.ask input{flex:1;min-width:0;border:1px solid #c9ab20;background:#fff8cc;border-radius:3px;padding:6px 8px;color:var(--note-ink)}
+.ask button{border:0;background:var(--note-ink);color:var(--note);border-radius:3px;padding:6px 12px;font-weight:600;cursor:pointer}
+.plant{position:absolute;right:12px;top:-10px;width:30px;height:30px}
+
+/* ---------- sticky notes in flight ---------- */
+.notes{position:absolute;inset:0;pointer-events:none;z-index:20;overflow:visible}
+.note{position:absolute;left:0;top:0;max-width:132px;padding:7px 10px 8px;background:var(--note);color:var(--note-ink);font:600 14px/1.1 var(--sign);border-radius:1px 1px 7px 1px;box-shadow:0 1px 0 #d9b92f,0 8px 12px var(--shadow);will-change:transform,opacity;opacity:0}
+
+/* ---------- side column ---------- */
+.side{margin:18px 18px 18px 14px;display:grid;gap:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
+.side section{padding:16px 18px;border-top:1px solid var(--line)}
+.side section:first-child{border-top:0}
+.side h2{margin:0 0 8px;font:700 22px/1 var(--sign)}
+.goal{font-size:15px;font-weight:500;line-height:1.35;margin:0 0 10px;overflow-wrap:anywhere}
+.meter{height:6px;background:var(--line);border-radius:3px;overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--ink);transition:width .6s ease}
+.sub{display:flex;justify-content:space-between;margin-top:6px;color:var(--ink-2);font-size:12px}
+.empty{color:var(--ink-3);margin:0}
+.tk{display:grid;grid-template-columns:5px 1fr;gap:0 10px;padding:8px 0;border-top:1px solid var(--line)}
+.tk:first-of-type{border-top:0}
+.tk .bar{grid-row:1/3;background:var(--c);border-radius:2px;opacity:.85}
+.tk .t{font-weight:600;line-height:1.25}
+.tk .s{font-size:12px;color:var(--ink-2);display:flex;justify-content:space-between;gap:8px}
+.tk .s em{font-style:normal;color:var(--ink-3)}
+.tk.running .bar{animation:blink 1.4s ease-in-out infinite}
+.tk.failed .s span{color:var(--err);font-weight:600}
+.deliver pre{margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere;font:400 13px/1.5 var(--body);max-height:300px;overflow:auto;padding:10px 12px;background:var(--page);border-radius:4px}
+.deliver a{font-weight:600;color:var(--ask)}
+.feed{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto}
+.feed li{display:grid;grid-template-columns:26px 1fr auto;gap:8px;padding:7px 0;border-top:1px solid var(--line);align-items:start}
+.feed li:first-child{border-top:0}
+.mini{width:24px;height:24px;border-radius:50%;background:var(--c,var(--ink-3));color:#fff;display:grid;place-items:center;font:700 11px/1 var(--sign)}
+.feed p{margin:0;font-size:13px;overflow-wrap:anywhere}
+.feed b{font-weight:600}
+.feed time{font-size:11px;color:var(--ink-3)}
+.toasts{position:fixed;right:18px;bottom:18px;display:grid;gap:8px;z-index:60;max-width:340px}
+.toast{background:var(--ink);color:var(--panel);padding:10px 14px;border-radius:6px;box-shadow:0 8px 20px var(--shadow);font-size:13px}
+.toast.warn{background:var(--note);color:var(--note-ink)}
+
+@media (max-width:1000px){
+  .layout{grid-template-columns:1fr}
+  .floor{margin:12px}
+  .side{margin:0 12px 18px}
+  .suite{grid-template-columns:1fr}
+  .rooms{grid-template-columns:1fr}
+  .top{flex-wrap:wrap;gap:10px}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><i aria-hidden="true"></i><h1 id="officeName">InHumanZ &amp; Co.</h1></div>
+  <div class="keys" id="keys" aria-label="Free API key health"></div>
+  <div class="clock" id="clock" aria-label="Local time"></div>
+  <div class="conn" id="conn" role="status">Connecting</div>
+</header>
+<div class="banner" id="banner" role="status" hidden></div>
+
+<main class="layout">
+  <section class="floor" id="floor" aria-label="Office floor">
+    <div class="suite" id="suite"></div>
+    <div class="rooms" id="rooms"></div>
+    <div class="notes" id="notes" aria-hidden="true"></div>
+  </section>
+
+  <aside class="side">
+    <section id="job">
+      <h2>Today's job</h2>
+      <p class="empty" id="jobEmpty">Nothing on the board. Write a memo from your desk to start a job.</p>
+      <div id="jobBody" hidden>
+        <p class="goal" id="jobGoal"></p>
+        <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="jobMeter"><i id="jobFill"></i></div>
+        <div class="sub"><span id="jobState"></span><span id="jobTime"></span></div>
+      </div>
+    </section>
+    <section id="tasksSec">
+      <h2>Tasks</h2>
+      <div id="tasks"><p class="empty">No tasks yet. The manager splits your memo into tasks here.</p></div>
+    </section>
+    <section class="deliver" id="deliver" hidden>
+      <h2 id="deliverTitle">Delivered</h2>
+      <pre id="deliverText"></pre>
+      <a id="deliverLink" href="#" target="_blank" rel="noopener" hidden>Open the full result</a>
+    </section>
+    <section>
+      <h2>Activity</h2>
+      <ul class="feed" id="feed" aria-live="polite"><li><span></span><p class="empty">Quiet so far.</p><span></span></li></ul>
+    </section>
+  </aside>
+</main>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+"use strict";
+/* The server replaces the token below. The string is built in two parts so the replace never touches the check. */
+const TOKEN = "__OFFICE_TOKEN__";
+const LIVE = TOKEN !== "__OFFICE_" + "TOKEN__";
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const state = {office:null, agents:{}, tasks:{}, run:null, feed:[], people:{}, runStart:0, mode:"connecting"};
+
+/* ================= building the floor ================= */
+function initials(n){return n.slice(0,2).toUpperCase()}
+
+function deskHTML(p, color, lead){
+  return `<div class="desk${lead ? " lead" : ""}" data-agent="${p.id}" data-status="idle" style="--c:${color}" tabindex="0" aria-label="${esc(p.name)}, ${esc(p.role)}">
+    <div class="bub" hidden></div>
+    <div class="tbl"><i class="mon"></i><i class="mon two"></i><i class="kb"></i><i class="mug"></i></div>
+    <div class="person"><div class="av">${esc(initials(p.name))}</div></div>
+    <div class="tag"><b>${esc(p.name)}</b><span>${esc(p.role)}</span></div>
+  </div>`;
+}
+
+function buildOffice(o){
+  const memo = $("#memo") ? $("#memo").value : "";
+  state.office = o;
+  state.people = {you:{name:"You", color:"var(--ink-3)"}};
+  state.people[o.manager.id] = {name:o.manager.name, color:"var(--ink)"};
+  o.depts.forEach(d => [d.lead, ...d.workers].forEach(p => state.people[p.id] = {name:p.name, color:d.color, dept:d.id}));
+  $("#officeName").textContent = o.name;
+  document.title = o.name + " Agent Office";
+
+  $("#suite").innerHTML = `
+    <div class="room plain" style="--c:#8aa0b8">
+      <div class="rhead"><span class="door">${esc(o.you.role)}'s office</span></div>
+      <div class="fdesk">
+        <div class="asks" id="asks"></div>
+        <form class="memo" id="memoForm" data-agent="you">
+          <label for="memo">Memo to ${esc(o.manager.name)}</label>
+          <textarea id="memo" placeholder="What should the team work on? Write it the way you would tell a coworker."></textarea>
+          <div class="row"><small>Ctrl+Enter sends</small><button class="btn" type="submit" id="sendBtn">Send task</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="room plain" style="--c:#15212f">
+      <div class="rhead"><span class="door">Front office</span><span class="rmeta" id="frontMeta">Waiting for a memo</span></div>
+      <div class="staff">${deskHTML(o.manager, "var(--ink)", true)}</div>
+    </div>`;
+
+  $("#rooms").innerHTML = o.depts.map(d => `
+    <div class="room" data-room="${d.id}" style="--c:${d.color}">
+      <div class="rhead"><span class="door">${esc(d.title)}</span><span class="rmeta" data-meta>Idle</span></div>
+      <div class="rbar"><i data-bar></i></div>
+      <div class="staff">${deskHTML(d.lead, d.color, true)}${d.workers.map(w => deskHTML(w, d.color, false)).join("")}</div>
+    </div>`).join("");
+
+  $("#memo").value = memo;
+  $("#memo").placeholder = `Tell ${o.manager.name} what the team should work on. Write it the way you would tell a coworker.`;
+  $("#memoForm").addEventListener("submit", onSubmit);
+  $("#memo").addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") onSubmit(e); });
+  state.agents = {};
+}
+
+/* ================= applying events ================= */
+function setAgent(id, status, say){
+  state.agents[id] = {status, say: say || ""};
+  const el = $(`[data-agent="${id}"]`);
+  if (!el) return;
+  el.dataset.status = status;
+  const b = $(".bub", el);
+  b.textContent = say || "";
+  b.hidden = !say || status === "idle";
+  const p = state.people[id];
+  if (p) el.title = `${p.name}: ${status}${say ? " - " + say : ""}`;
+  renderRooms();
+}
+
+function renderRooms(){
+  if (!state.office) return;
+  const all = Object.values(state.tasks);
+  state.office.depts.forEach(d => {
+    const room = $(`[data-room="${d.id}"]`); if (!room) return;
+    const mine = all.filter(t => t.dept === d.id);
+    const run = mine.find(t => t.status === "running") || mine.find(t => t.status === "queued");
+    let meta = "Idle", pct = 0;
+    if (run){ meta = `${run.title || "Working"}${run.status === "running" ? " (" + Math.round((run.progress || 0) * 100) + "%)" : " (queued)"}`; pct = (run.progress || 0) * 100; }
+    else if (mine.length && mine.every(t => t.status === "done")){ meta = "Finished"; pct = 100; }
+    else if (mine.some(t => t.status === "failed")){ meta = "Stuck"; }
+    const lead = state.agents[d.lead.id];
+    if (!run && lead && lead.status === "thinking" && d.reviewer){ meta = "Reviewing"; pct = 50; }
+    $("[data-meta]", room).textContent = meta;
+    $("[data-bar]", room).style.width = pct + "%";
+  });
+  const mgr = state.agents.manager;
+  $("#frontMeta") && ($("#frontMeta").textContent = mgr && mgr.say ? mgr.say : "Waiting for a memo");
+}
+
+function renderTasks(){
+  const list = Object.values(state.tasks).sort((a, b) => (a.run === "autopilot") - (b.run === "autopilot") || a.id - b.id);
+  const box = $("#tasks");
+  if (!list.length){ box.innerHTML = '<p class="empty">No tasks yet. The manager splits your memo into tasks here.</p>'; return; }
+  box.innerHTML = list.map(t => {
+    const d = state.office && state.office.depts.find(x => x.id === t.dept);
+    const label = {queued:"Queued", running:"In progress", done:"Done", failed:"Stuck"}[t.status] || t.status;
+    const pct = t.status === "done" ? 100 : Math.round((t.progress || 0) * 100);
+    return `<div class="tk ${t.status}" style="--c:${d ? d.color : "var(--ink-3)"}">
+      <i class="bar"></i><div class="t">${esc(t.title || "Task " + t.id)}</div>
+      <div class="s"><span>${label}</span><em>${esc(d ? d.title : t.dept || "")}${t.status === "running" ? ", " + pct + "%" : ""}</em></div></div>`;
+  }).join("");
+  renderJob();
+}
+
+function renderJob(){
+  const r = state.run;
+  $("#jobEmpty").hidden = !!r; $("#jobBody").hidden = !r;
+  if (!r) return;
+  $("#jobGoal").textContent = r.goal;
+  const ts = Object.values(state.tasks).filter(t => t.run !== "autopilot");
+  let pct = ts.length ? ts.reduce((a, t) => a + (t.status === "done" ? 1 : (t.progress || 0)), 0) / ts.length * 100 : 4;
+  if (r.status === "done" || r.status === "reply") pct = 100;
+  $("#jobFill").style.width = pct + "%";
+  $("#jobMeter").setAttribute("aria-valuenow", Math.round(pct));
+  $("#jobState").textContent = r.status === "done" ? "Finished" : r.status === "reply" ? "Answered directly" : `In progress, ${Math.round(pct)}%`;
+  const done = ts.filter(t => t.status === "done").length;
+  $("#jobTime").textContent = ts.length ? `${done} of ${ts.length} tasks` : "";
+}
+
+function pushFeed(who, text, ts){
+  state.feed.unshift({who, text, ts});
+  state.feed.length = Math.min(state.feed.length, 60);
+  renderFeed();
+}
+function renderFeed(){
+  const f = $("#feed");
+  if (!state.feed.length) return;
+  f.innerHTML = state.feed.map(e => {
+    const p = state.people[e.who] || {name: e.who === "autopilot" ? "Night Shift" : e.who === "system" ? "System" : e.who, color:"var(--ink-3)"};
+    const t = new Date((e.ts || Date.now() / 1000) * 1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+    return `<li><span class="mini" style="--c:${p.color}">${esc(initials(p.name))}</span><p><b>${esc(p.name)}</b> ${esc(e.text)}</p><time>${t}</time></li>`;
+  }).join("");
+}
+
+function showKeys(k){
+  const box = $("#keys"); box.innerHTML = "";
+  if (!k) return;
+  const chip = (name, s) => {
+    const cls = s.live === 0 && (s.cooling || s.dead) ? (s.cooling ? "cool" : "dead") : (s.cooling ? "cool" : "");
+    const total = s.live + s.cooling + s.dead;
+    return `<span class="key ${cls}" title="${s.calls} calls so far, ${s.cooling} cooling, ${s.dead} rejected"><i></i>${esc(name)} <b>${s.live}/${total}</b></span>`;
+  };
+  Object.entries(k.llm || {}).forEach(([n, s]) => box.insertAdjacentHTML("beforeend", chip(n, s)));
+  if (k.search) box.insertAdjacentHTML("beforeend", chip("web search", k.search));
+}
+
+function toast(text, warn){
+  const t = document.createElement("div");
+  t.className = "toast" + (warn ? " warn" : ""); t.textContent = text;
+  $("#toasts").append(t); setTimeout(() => t.remove(), 7000);
+}
+
+function showDeliverable(text, fileUrl){
+  $("#deliver").hidden = false;
+  $("#deliverText").textContent = text.replace(/^✅\s*Done\.?\s*/, "");
+  if (fileUrl){ const a = $("#deliverLink"); a.hidden = false; a.href = fileUrl + (LIVE ? "?k=" + encodeURIComponent(TOKEN) : ""); }
+}
+
+function addAsk(id, q){
+  const box = $("#asks"); if (!box || $(`[data-ask="${id}"]`)) return;
+  const el = document.createElement("div");
+  el.className = "ask"; el.dataset.ask = id;
+  el.innerHTML = `<b>Someone needs you</b><div>${esc(q)}</div><form><input aria-label="Your reply" placeholder="Type your reply"><button type="submit">Reply</button></form>`;
+  el.querySelector("form").addEventListener("submit", e => {
+    e.preventDefault();
+    const v = el.querySelector("input").value.trim(); if (!v) return;
+    if (LIVE) fetch("/api/answer", {method:"POST", headers:{"X-Token":TOKEN, "Content-Type":"application/json"}, body:JSON.stringify({id, text:v})});
+    else demo.answer(id, v);
+    el.querySelector("button").disabled = true;
+  });
+  box.append(el);
+  el.querySelector("input").focus({preventScroll:true});
+}
+
+const PROGRESS_MSG = /^(📋|⚙️|🔎|🔍|▶️|📥|❓|📊)/;
+let pendingFile = null;
+
+function apply(ev){
+  switch (ev.t){
+    case "snapshot":
+      buildOffice(ev.office);
+      state.run = ev.run; state.tasks = {}; (ev.tasks || []).forEach(t => state.tasks[t.run + ":" + t.id] = t);
+      state.feed = []; (ev.feed || []).slice().reverse().forEach(f => state.feed.push(f)); renderFeed();
+      Object.entries(ev.agents || {}).forEach(([id, a]) => setAgent(id, a.status, a.say));
+      showKeys(ev.keys); renderTasks(); renderRooms();
+      (ev.asks || []).forEach(a => addAsk(a.id, a.q));
+      const last = (ev.messages || []).filter(m => !PROGRESS_MSG.test(m.text)).pop();
+      if (last) showDeliverable(last.text);
+      if (ev.run) state.runStart = ev.run.started || Date.now() / 1000;
+      break;
+    case "run":
+      state.run = {id:ev.run, goal:ev.goal, status:"running"}; state.runStart = ev.ts;
+      Object.keys(state.tasks).forEach(k => { if (state.tasks[k].run !== "autopilot") delete state.tasks[k]; });
+      $("#deliver").hidden = true; pendingFile = null;
+      fly("you", "manager", ev.goal.slice(0, 40));
+      renderTasks(); break;
+    case "plan":
+      ev.tasks.forEach(t => state.tasks[ev.run + ":" + t.id] = {...t, run:ev.run, status:"queued", progress:0});
+      renderTasks(); renderRooms(); break;
+    case "task": {
+      const k = ev.run + ":" + ev.id;
+      state.tasks[k] = Object.assign(state.tasks[k] || {id:ev.id, run:ev.run}, ev.dept ? {dept:ev.dept} : {}, ev.title ? {title:ev.title} : {}, {status:ev.status, progress:ev.progress});
+      renderTasks(); renderRooms(); break; }
+    case "agent": setAgent(ev.id, ev.status, ev.say); break;
+    case "handoff": fly(ev.frm, ev.to, ev.label || "Task"); break;
+    case "feed": pushFeed(ev.who, ev.text, ev.ts); break;
+    case "done": if (state.run) state.run.status = ev.status || "done"; renderJob(); break;
+    case "msg":
+      if (/^(🔑|⏳|⚠️|⛔)/.test(ev.text)) toast(ev.text, true);
+      else if (!PROGRESS_MSG.test(ev.text)){ showDeliverable(ev.text, pendingFile); }
+      break;
+    case "file": pendingFile = ev.url; if (!$("#deliver").hidden) showDeliverable($("#deliverText").textContent, ev.url); break;
+    case "ask": addAsk(ev.id, ev.q); break;
+    case "answered": { const el = $(`[data-ask="${ev.id}"]`); if (el) el.remove(); break; }
+    case "keys": showKeys(ev.keys); break;
+    case "limit": toast(`Free limits are used up for "${ev.role}". Waiting about ${ev.wait}s for a key to recover.`, true); break;
+  }
+}
+
+/* ================= sticky notes: the delegation animation ================= */
+function anchor(id){
+  const el = $(`[data-agent="${id}"]`); if (!el) return null;
+  const target = $(".av", el) || el, fl = $("#floor").getBoundingClientRect(), r = target.getBoundingClientRect();
+  return {x:r.left + r.width / 2 - fl.left, y:r.top + r.height / 2 - fl.top, el};
+}
+function fly(from, to, label){
+  const a = anchor(from), b = anchor(to);
+  if (!a || !b || matchMedia("(prefers-reduced-motion:reduce)").matches){ if (b) bump(b.el); return; }
+  const n = document.createElement("div"); n.className = "note"; n.textContent = label;
+  $("#notes").append(n);
+  const at = (p, r, s) => `translate(${p.x}px,${p.y}px) translate(-50%,-50%) rotate(${r}deg) scale(${s})`;
+  const mid = {x:(a.x + b.x) / 2, y:Math.min(a.y, b.y) - 46};
+  const anim = n.animate([
+    {transform:at(a, -7, .8), opacity:0},
+    {transform:at(a, -5, .95), opacity:1, offset:.12},
+    {transform:at(mid, 4, 1.08), opacity:1, offset:.55},
+    {transform:at(b, -3, .95), opacity:1}
+  ], {duration:1150, easing:"ease-in-out", fill:"forwards"});
+  anim.onfinish = () => {
+    bump(b.el);
+    setTimeout(() => n.animate([{opacity:1}, {opacity:0}], {duration:450, fill:"forwards"}).onfinish = () => n.remove(), 1500);
+  };
+}
+function bump(el){ el.classList.remove("got"); void el.offsetWidth; el.classList.add("got"); }
+
+/* ================= sending a memo ================= */
+async function onSubmit(e){
+  e.preventDefault();
+  const ta = $("#memo"), goal = ta.value.trim(); if (!goal) return;
+  const btn = $("#sendBtn"); btn.disabled = true;
+  try{
+    if (LIVE){
+      const r = await fetch("/api/task", {method:"POST", headers:{"X-Token":TOKEN, "Content-Type":"application/json"}, body:JSON.stringify({goal})});
+      if (!r.ok) throw new Error("The office server refused the memo (" + r.status + ").");
+      const j = await r.json(); if (j.reply) toast(j.reply);
+    } else demo.run(goal);
+    ta.value = "";
+  } catch (err){ toast(err.message, true); }
+  btn.disabled = false;
+}
+
+/* ================= clock, connection, boot ================= */
+setInterval(() => {
+  $("#clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+  if (state.run && state.run.status === "running" && state.runStart){
+    const s = Math.max(0, Math.round(Date.now() / 1000 - state.runStart));
+    const sub = $("#jobTime"); if (sub && !state.office) sub.textContent = s + "s";
+  }
+}, 1000);
+$("#clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+
+function setConn(m, text){ const c = $("#conn"); c.dataset.m = m; c.textContent = text; }
+function banner(t){ const b = $("#banner"); b.hidden = !t; b.textContent = t || ""; }
+
+function startLive(){
+  const es = new EventSource("/events?k=" + encodeURIComponent(TOKEN));
+  es.onmessage = m => {
+    const ev = JSON.parse(m.data);
+    if (ev.t === "snapshot"){ setConn("live", "Live"); banner(""); }
+    apply(ev);
+  };
+  es.onerror = () => { setConn("lost", "Offline"); banner("Lost connection to the office server. Retrying automatically. Check that main.py is still running."); };
+}
+
+/* ================= demo mode (no server): the team acts out a sample job ================= */
+const DEMO_OFFICE = {
+  name:"InHumanZ & Co.", you:{id:"you", name:"You", role:"Founder"}, manager:{id:"manager", name:"Maya", role:"Manager"},
+  depts:[
+    {id:"research", title:"Research", color:"#2f7f9d", lead:{id:"research-lead", name:"Aria", role:"Head of Research"},
+     workers:[["research-1","Imran"],["research-2","Sadia"],["research-3","Tanvir"]].map(([id, name]) => ({id, name, role:"Research Associate"}))},
+    {id:"coding", title:"Engineering", color:"#7a5cf0", lead:{id:"coding-lead", name:"Nadia", role:"Head of Engineering"},
+     workers:[["coding-1","Farhan"],["coding-2","Mim"],["coding-3","Rafi"]].map(([id, name]) => ({id, name, role:"Engineering Associate"}))},
+    {id:"writing", title:"Content", color:"#d98a2b", lead:{id:"writing-lead", name:"Tania", role:"Head of Content"},
+     workers:[["writing-1","Zayan"],["writing-2","Lamia"]].map(([id, name]) => ({id, name, role:"Content Associate"}))},
+    {id:"review", title:"Quality", color:"#cf4f78", reviewer:true, lead:{id:"review-lead", name:"Sakib", role:"Head of Quality"}, workers:[]},
+    {id:"autopilot", title:"Night Shift", color:"#3a9d6e", lead:{id:"autopilot", name:"Ishrat", role:"Autonomous Engineer"}, workers:[]}
+  ]};
+
+const demo = (() => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const E = (t, o = {}) => apply({t, ts:Date.now() / 1000, ...o});
+  const A = (id, status, say = "") => E("agent", {id, status, say});
+  let busy = false, waiters = {};
+  const answer = (id, text) => { if (waiters[id]){ waiters[id](text); delete waiters[id]; } };
+
+  async function dept(run, tid, key, name, jobs){
+    const lead = key + "-lead";
+    E("task", {run, id:tid, status:"running", progress:.05});
+    E("handoff", {frm:"manager", to:lead, label:name});
+    E("feed", {who:"manager", text:"Assigned to " + key + ": " + name});
+    A(lead, "thinking", "Splitting the work"); await sleep(1500);
+    A(lead, "working", `Managing ${jobs.length} workers`); E("task", {run, id:tid, status:"running", progress:.15});
+    let finished = 0;
+    await Promise.all(jobs.map(async (j, i) => {
+      const w = `${key}-${i + 1}`;
+      await sleep(i * 450);
+      E("handoff", {frm:lead, to:w, label:j.label});
+      A(w, "thinking", "Reading the brief"); await sleep(1100);
+      A(w, "working", j.say); if (j.feed) E("feed", {who:w, text:j.feed});
+      if (j.ask){
+        await sleep(1800); A(w, "waiting", "Needs your input");
+        const id = "ask" + Math.random().toString(36).slice(2, 8);
+        E("ask", {id, q:j.ask});
+        const reply = await new Promise(res => { waiters[id] = res; setTimeout(() => res("Use key 1"), 16000); });
+        E("answered", {id}); E("feed", {who:"you", text:"Replied: " + reply});
+        A(w, "working", j.say);
+      }
+      await sleep(j.secs * 1000);
+      A(w, "done", "Delivered"); E("handoff", {frm:w, to:lead, label:"Done"}); E("feed", {who:w, text:j.done});
+      finished++; E("task", {run, id:tid, status:"running", progress:.15 + .7 * finished / jobs.length});
+    }));
+    A(lead, "thinking", "Merging the results"); await sleep(1600);
+    A(lead, "done", "Task complete"); E("handoff", {frm:lead, to:"manager", label:name});
+    E("task", {run, id:tid, status:"done", progress:1});
+  }
+
+  async function job(goal){
+    if (busy) return; busy = true;
+    const run = "demo" + Date.now();
+    state.office.depts.forEach(d => [d.lead, ...d.workers].forEach(p => A(p.id, "idle"))); A("manager", "idle");
+    E("run", {run, goal}); E("feed", {who:"you", text:goal.slice(0, 160)});
+    A("manager", "thinking", "Planning the work"); await sleep(1700);
+    const tasks = [{id:1, dept:"research", title:"Compare free weather APIs", depends_on:[]}, {id:2, dept:"coding", title:"Write the Telegram bot", depends_on:[1]}];
+    E("plan", {run, tasks}); A("manager", "working", "Delegating 2 tasks"); await sleep(900);
+
+    await dept(run, 1, "research", "Compare free weather APIs", [
+      {label:"Open-Meteo", say:"Searching: Open-Meteo free limits", secs:3.2, feed:"Searching the web: Open-Meteo free limits", done:"No key needed, 16-day forecast, has its own city search."},
+      {label:"OpenWeatherMap", say:"Searching: OpenWeatherMap pricing", secs:4.4, feed:"Searching the web: OpenWeatherMap pricing", done:"Free plan: 60 calls/min. Hourly and 8-day forecast sit in a separate card-required plan."},
+      {label:"WeatherAPI", say:"Searching: WeatherAPI free plan", secs:2.6, feed:"Searching the web: WeatherAPI free plan", done:"Free plan gives a 3-day forecast, city name lookup works."}]);
+
+    A("manager", "working", "Handing research to Engineering");
+    await dept(run, 2, "coding", "Write the Telegram bot", [
+      {label:"Bot handlers", say:"Writing /weather handler", secs:3.6, done:"Handlers written with a 10s timeout and a clear not-found message."},
+      {label:"City lookup", say:"Wiring city name search", secs:2.8, ask:"Do you want the bot to answer in Bangla, English or both?", done:"City lookup returns Dhaka, Sylhet, Khulna and smaller towns."}]);
+
+    A("manager", "working", "Sending it to Quality");
+    E("handoff", {frm:"manager", to:"review-lead", label:"Review the work"});
+    A("review-lead", "thinking", "Reviewing everything"); await sleep(2600);
+    A("review-lead", "done", "PASS"); E("feed", {who:"review-lead", text:"Review PASS: code matches the research recommendation."});
+    E("handoff", {frm:"review-lead", to:"manager", label:"PASS"});
+    A("manager", "thinking", "Writing the final answer"); await sleep(1800);
+    A("manager", "done", "Delivered to you"); E("feed", {who:"manager", text:"Final answer delivered"});
+    E("done", {run, status:"done"});
+    E("msg", {text:"✅ Done.\n\nWeather bot ready. I used Open-Meteo: it needs no API key, and its free geocoding API turns a city name like Dhaka or Sylhet into coordinates.\n\nThe bot has /start and /weather <city>, a 10 second request timeout, and a clear message when a city is not found. Add your Telegram token as TELEGRAM_BOT_TOKEN and run it.\n\nThis is a sample job from demo mode."});
+    busy = false;
+  }
+  return {run:job, answer, get busy(){ return busy; }};
+})();
+
+function startDemo(){
+  state.mode = "demo"; setConn("demo", "Demo");
+  banner("Demo mode: this page is not connected to your agents, so the team is acting out a sample job. Send your own memo to watch it again. Run main.py with web.enabled to see your real office.");
+  apply({t:"snapshot", office:DEMO_OFFICE, agents:{}, tasks:[], run:null, feed:[], keys:{llm:{gemini:{live:3, cooling:0, dead:0, calls:0}, groq:{live:3, cooling:0, dead:0, calls:0}, openrouter:{live:2, cooling:0, dead:0, calls:0}}, search:{live:2, cooling:0, dead:0, calls:0}}, messages:[], asks:[]});
+  setTimeout(() => demo.run("Ekta Telegram weather bot banao. Age free weather API gulo compare koro, tarpor best ta diye code likho. Bangladesh er city support lagbe."), 1400);
+}
+
+if (LIVE) startLive(); else startDemo();
+</script>
+</body>
+</html>

@@ -41,6 +41,12 @@ class Search:
         dead = sum(1 for k in self.keys if k.dead)
         return f"tavily: {live} live, {cool} cooling, {dead} dead, {sum(k.calls for k in self.keys)} searches"
 
+    def stats(self):
+        now = time.time()
+        return {"live": sum(1 for k in self.keys if not k.dead and k.until <= now),
+                "cooling": sum(1 for k in self.keys if not k.dead and k.until > now),
+                "dead": sum(1 for k in self.keys if k.dead), "calls": sum(k.calls for k in self.keys)}
+
     async def query(self, q):
         q = q.strip()[:300]
         self.log.append(q)

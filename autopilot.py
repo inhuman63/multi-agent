@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 
+from events import NullBus
 from manager import extract_json
 from router import AllExhausted
 from tools import Workspace, clip, parse_actions
@@ -58,8 +59,9 @@ def is_secret_name(path):
 
 
 class Autopilot:
-    def __init__(self, cfg, router, chan, search=None, db="agent_team.db"):
+    def __init__(self, cfg, router, chan, search=None, db="agent_team.db", bus=None):
         self.cfg, self.router, self.chan, self.search = cfg, router, chan, search
+        self.bus = bus or NullBus()
         self.ap = cfg["autopilot"]
         self.projects = {n: {**p, "path": os.path.abspath(os.path.expanduser(p["path"]))}
                          for n, p in self.ap["projects"].items()}
@@ -327,6 +329,10 @@ class Autopilot:
         except GitError:
             pass
 
+    def _ui(self, i, title, status, progress, say, agent=None):
+        self.bus.emit("task", run="autopilot", id=i, dept="autopilot", title=title, status=status, progress=progress)
+        self.bus.agent("autopilot", agent or "working", say)
+
     # ================= one backlog item =================
     async def process(self, it):
         i, title = it["id"], it["title"]
@@ -342,11 +348,14 @@ class Autopilot:
         self._set(i, status="doing", branch=branch, attempts=it["attempts"] + 1)
         self.current = f"#{i} {title}"
         await self._say(f"▶️ #{i} [{it['project']}] {title}\nbranch: {branch}")
+        self._ui(i, title, "running", 0.05, "Opening a new branch")
+        self.bus.emit("feed", who="autopilot", text=f"Started #{i}: {title}")
         ws = Workspace(root, self.ap.get("sandbox_docker_image", ""), self.ap.get("docker_network", "bridge"))
         try:
             await self.prepare_branch(root, branch)
             summary = await self.code_loop(ws, it)
 
+            self._ui(i, title, "running", 0.7, "Running tests")
             tests, out = await self.run_tests(ws)
             if tests == "failed":
                 await self.code_loop(ws, it, feedback=f"The tests FAIL. Fix the code:\n{out}",
@@ -357,6 +366,7 @@ class Autopilot:
             diff = await self.stage_and_check(root)
             if not diff.strip():
                 raise GitError("the agent made no changes")
+            self._ui(i, title, "running", 0.8, "Reviewer is checking the diff")
             verdict = await self.review(it, diff)
             if not verdict.upper().startswith("PASS"):
                 await self.code_loop(ws, it, feedback=f"Reviewer found problems. Fix them:\n{verdict}",
@@ -365,20 +375,25 @@ class Autopilot:
                 verdict = await self.review(it, diff)
             ok = verdict.upper().startswith("PASS") and tests != "failed"
 
+            self._ui(i, title, "running", 0.92, "Committing and pushing the branch")
             await self._git(root, "commit", "-q", "-m", f"agent: {title}\n\n{clip(summary, 800)}")
             await self.push(root, branch)
             body = f"{summary}\n\nTests: {tests}\nReview: {clip(verdict, 600)}\n\n_Made by the autopilot agent._"
             pr = await self.open_pr(root, branch, f"agent: {title}", body, draft=not ok)
             self._set(i, status="done", pr=pr, note=f"review: {verdict[:80]}", finished_day=str(dt.date.today()))
+            self._ui(i, title, "done", 1, "PR opened" if ok else "Draft PR (needs a look)", agent="done")
+            self.bus.emit("feed", who="autopilot", text=f"Finished #{i}: {title}")
             flag = "✅" if ok else "⚠️ (draft, review/test e shomossha)"
             await self._say(f"{flag} #{i} {title}\n{clip(summary, 500)}\nTests: {tests} | Review: {clip(verdict, 200)}\n{pr}")
         except AllExhausted as e:
             self._set(i, status="todo", note=f"limits: {e}")
+            self._ui(i, title, "queued", 0, "Waiting for free limits", agent="waiting")
             await self._say(f"⏳ Free limit shesh, #{i} pore abar korbo ({self.ap.get('limit_backoff_sec', 1800) // 60} min wait).")
             await self.restore(root)
             await asyncio.sleep(self.ap.get("limit_backoff_sec", 1800))
         except Exception as e:
             self._set(i, status="blocked", note=str(e)[:200], finished_day=str(dt.date.today()))
+            self._ui(i, title, "failed", 1, str(e)[:80], agent="error")
             await self._say(f"⛔ #{i} {title} atke gese: {clip(str(e), 400)}\n(/retry {i} dile abar chesta korbe)")
         finally:
             self.current = None
@@ -402,7 +417,8 @@ class Autopilot:
             user += f"\n\nFEEDBACK TO ADDRESS (edit the existing files):\n{feedback}"
         msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
         searches = 0
-        for _ in range(steps):
+        for step in range(steps):
+            self.bus.agent("autopilot", "thinking", "Planning the next step")
             out = await self.router.complete("coder", msgs)
             acts = parse_actions(out)
             if not acts:
@@ -410,6 +426,9 @@ class Autopilot:
                          {"role": "user", "content": "No @@ commands found. Use the command protocol, or @@done <summary>."}]
             else:
                 results, summary = [], None
+                self.bus.agent("autopilot", "working", f"{acts[0][0]} {acts[0][1][:44]}")
+                self.bus.emit("task", run="autopilot", id=it["id"], status="running",
+                              progress=round(0.1 + 0.55 * step / steps, 2))
                 for name, arg, body in acts:
                     if name == "done":
                         summary = arg or "done"

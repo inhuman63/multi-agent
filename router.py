@@ -12,6 +12,8 @@ import time
 
 import httpx
 
+from events import NullBus
+
 
 class AllExhausted(Exception):
     pass
@@ -42,6 +44,7 @@ class Router:
         self.http = httpx.AsyncClient(timeout=cfg.get("request_timeout", 120))
         self.keys, self.rr = {}, {}
         self._last_warn = 0.0
+        self.bus = NullBus()  # set by main when the web UI is on
         for name, p in cfg["providers"].items():
             vals = [v.strip() for v in os.getenv(p["keys_env"], "").split(",") if v.strip()]
             self.keys[name] = [_Key(v, f"{name}#{i + 1}") for i, v in enumerate(vals)]
@@ -67,9 +70,17 @@ class Router:
                 raise AllExhausted(f"role '{role}': no live keys at all (check .env / dead keys)")
             if time.time() + wait > deadline:
                 raise AllExhausted(f"role '{role}': limits not recovering in time")
+            self.bus.emit("limit", role=role, wait=int(wait))
             if wait > self.cfg.get("warn_wait", 90):
                 await self._warn(f"⏳ '{role}' er shob key limit e. ~{int(wait // 60) + 1} min wait korchi.")
             await asyncio.sleep(min(wait, 300) + 1)
+
+    def stats(self):
+        now = time.time()
+        return {p: {"live": sum(1 for k in ks if not k.dead and k.until <= now),
+                    "cooling": sum(1 for k in ks if not k.dead and k.until > now),
+                    "dead": sum(1 for k in ks if k.dead), "calls": sum(k.calls for k in ks)}
+                for p, ks in self.keys.items()}
 
     def status(self):
         now, lines = time.time(), []

@@ -12,6 +12,13 @@ search:
   max_results: 5
   depth: basic
 
+# Office UI: a browser page showing your agents at their desks, live. Open http://localhost:8787
+web:
+  enabled: false           # set true to turn it on (needs: pip install aiohttp)
+  host: 127.0.0.1          # keep localhost. Anyone who can reach this port can give your agents work.
+  port: 8787
+  # allowed_hosts: [localhost, 127.0.0.1, "[::1]"]
+
 providers:
   gemini:
     base_url: https://generativelanguage.googleapis.com/v1beta/openai

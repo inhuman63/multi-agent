@@ -91,3 +91,80 @@ async def find_chat_id(token):
         r = await http.get(f"https://api.telegram.org/bot{token}/getUpdates")
         seen = {u["message"]["chat"]["id"] for u in r.json().get("result", []) if "message" in u}
         print("chat ids:", seen or "none yet - message your bot first")
+
+
+class Fanout:
+    """Telegram and the web UI as ONE channel: messages go to both, the first answer wins."""
+
+    def __init__(self, tg, bus, commands, outdir="outputs"):
+        self.tg, self.bus, self.commands, self.outdir = tg, bus, commands, outdir
+        self.inbox = asyncio.Queue()
+        self.web_waiters = {}  # ask id -> Future
+
+    async def send(self, text):
+        self.bus.emit("msg", text=text)
+        if self.tg:
+            await self.tg.send(text)
+
+    async def send_file(self, path):
+        rel = os.path.relpath(path, self.outdir).replace(os.sep, "/")
+        if not rel.startswith(".."):
+            self.bus.emit("file", name=os.path.basename(path), url="/outputs/" + rel)
+        if self.tg:
+            await self.tg.send_file(path)
+
+    async def ask(self, question):
+        import uuid
+        aid = uuid.uuid4().hex[:8]
+        fut = asyncio.get_running_loop().create_future()
+        self.web_waiters[aid] = fut
+        self.bus.emit("ask", id=aid, q=question)
+        waits = {fut}
+        tg_task = None
+        if self.tg:
+            tg_task = asyncio.ensure_future(self.tg.ask(question))
+            waits.add(tg_task)
+        try:
+            done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            return done.pop().result()
+        finally:
+            self.web_waiters.pop(aid, None)
+            if tg_task and not tg_task.done():
+                tg_task.cancel()
+            if not fut.done():
+                fut.cancel()
+            self.bus.emit("answered", id=aid)
+
+    def answer(self, aid, text):
+        fut = self.web_waiters.get(aid)
+        if fut and not fut.done():
+            fut.set_result(text)
+            return True
+        return False
+
+    def submit(self, goal):
+        self.inbox.put_nowait(goal)
+
+    async def run_command(self, text):
+        cmd = text.split()[0].split("@")[0].lower()
+        fn = self.commands.get(cmd)
+        if not fn:
+            return f"Unknown command {cmd}. Try: {', '.join(sorted(self.commands))}"
+        res = fn(text)
+        if asyncio.iscoroutine(res):
+            res = await res
+        return res
+
+    async def next_goal(self):
+        return await self.inbox.get()
+
+    async def _pump(self):
+        while True:
+            self.inbox.put_nowait(await self.tg.next_goal())
+
+    async def poll(self):
+        if self.tg:
+            asyncio.create_task(self._pump())
+            await self.tg.poll()
+        else:
+            await asyncio.Event().wait()
