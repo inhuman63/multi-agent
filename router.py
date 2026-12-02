@@ -21,6 +21,17 @@ class AllExhausted(Exception):
     pass
 
 
+class NoKeys(AllExhausted):
+    """Every key for this role is dead (rejected). Waiting will not help; a human has to fix the keys."""
+
+
+class LimitsHit(AllExhausted):
+    """Keys are fine but all of them are cooling down. `wait` = seconds until the first one is free."""
+    def __init__(self, msg, wait=None):
+        super().__init__(msg)
+        self.wait = wait
+
+
 class _Retry(Exception):  # this key failed, try the next one
     pass
 
@@ -129,10 +140,12 @@ class Router:
                 for ks in self.keys.values() for k in ks]
 
     # ---------- public ----------
-    async def complete(self, role, messages, temperature=0.3):
+    async def complete(self, role, messages, temperature=0.3, max_wait=None):
+        """max_wait: give up (LimitsHit) instead of sleeping when the wait would be longer than this many seconds."""
         specs = self.cfg["roles"][role]
-        deadline = time.time() + self.cfg.get("max_total_wait", 7200)
+        deadline = time.time() + (self.cfg.get("max_total_wait", 7200) if max_wait is None else max_wait)
         while True:
+            skips = retries = 0
             for spec in specs:
                 prov, model = spec.split("/", 1)
                 for k in self._available(prov, role):
@@ -140,18 +153,26 @@ class Router:
                         async with self.sem:
                             return await self._call(prov, k, model, messages, temperature)
                     except _Skip:
+                        skips += 1
                         break
                     except _Retry:
+                        retries += 1
                         continue
+            if skips and not retries:  # every model said 400/404: waiting will never fix a wrong model id
+                raise AllExhausted(f"role '{role}': no model accepted the request (check the model ids in config.yaml)")
             wait = self._soonest_free(specs, role)
             if wait is None:
-                raise AllExhausted(f"role '{role}': no live keys at all (check .env / dead keys)")
+                raise NoKeys(f"role '{role}': no live keys at all (check .env / dead keys)")
             if time.time() + wait > deadline:
-                raise AllExhausted(f"role '{role}': limits not recovering in time")
+                raise LimitsHit(f"role '{role}': limits not recovering in time", wait)
             self.bus.emit("limit", role=role, wait=int(wait))
             if wait > self.cfg.get("warn_wait", 90):
                 await self._warn(f"⏳ '{role}' er shob key limit e. ~{int(wait // 60) + 1} min wait korchi.")
             await asyncio.sleep(min(wait, 300) + 1)
+
+    def next_free(self, role):
+        """Seconds until some key of this role is usable again (0 = now), None = no usable key at all."""
+        return self._soonest_free(self.cfg["roles"][role], role)
 
     def stats(self):
         now = time.time()

@@ -1,0 +1,622 @@
+"""Project builder: build a whole project inside ONE folder you choose, file by file, and survive free-tier limits.
+
+    /build <folder> [spec.md]
+
+1. Reads every .md/.txt spec in the folder (and any you sent the bot on Telegram), asks the manager model for a
+   folder structure + an ordered list of files to write, creates the folders.
+2. Writes PROGRESS.md (human readable) and .agent_state.json (the real state) in that folder and keeps them current.
+3. Takes the files one by one. After each write the system checks syntax itself (no model call needed).
+4. When every free key is rate-limited it does NOT stop: it saves, tells you once, sleeps until the first key is
+   free again (it also tries every other role's models first, so any key with quota left gets used) and carries on
+   exactly where it was. If the PC restarts, run /build with the same folder (or start main.py: it resumes by itself).
+5. When everything is done it sends "Task completed" on Telegram/web and stops.
+"""
+import asyncio
+import datetime as dt
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+from events import NullBus
+from manager import extract_json
+from router import LimitsHit, NoKeys
+from tools import Workspace, clip, parse_actions
+
+STATE, PROGRESS = ".agent_state.json", "PROGRESS.md"
+SPEC_EXT = (".md", ".markdown", ".txt")
+SPEC_FIRST = ("spec", "project", "requirements", "readme", "idea", "plan")
+BAD_ROOTS = ("/etc", "/usr", "/bin", "/sbin", "/var", "/sys", "/proc", "/boot", "/lib",
+             "c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata")
+
+SYSTEM = """You are a developer on a small team that is building ONE project inside the current folder.
+Write exactly the files you are assigned: complete, runnable, consistent with the spec and with the files that already exist
+(use their real file names, class names and function names). No placeholders, no "TODO: implement", no "..." in code.
+Talk ONLY in commands. Each command starts with @@ at the beginning of a line:
+
+@@write <path>           whole file; put the content on the next lines, end with a line that is exactly @@end
+@@read <path>            read a file     |  @@ls [dir]  list a folder
+@@run <command>          python / pytest / pip / node / npm only (no shell)
+@@search <query>         web search (rarely)
+@@done <one sentence>    finish
+
+Write ALL assigned files in your FIRST reply (several @@write blocks), then @@done. Never put real secrets in files (use .env.example
+with placeholders). PROGRESS.md and .agent_state.json belong to the project manager: never write them."""
+
+PLAN_SYSTEM = """You are a software architect and project manager. Read the project spec and plan how a small team will build it in one folder.
+Reply with ONE JSON object and nothing else:
+{"summary": "2-3 sentences: what is being built and the tech used",
+ "dirs": ["src", "src/models", "tests"],
+ "items": [{"id": 1, "files": ["requirements.txt"], "title": "short title", "purpose": "what the file(s) must contain and how they connect to others", "depends_on": []}]}
+Rules: at most {max_items} items; each item writes 1 to 3 closely related files; order items so everything a file depends on comes earlier
+(config and data models before the code that uses them, the main entry point and README last); use the language and frameworks the spec asks for;
+include a README.md, the dependency file, and tests only if they fit the project; relative paths only, forward slashes; never plan PROGRESS.md, .env or secrets
+(a .env.example is fine); every file appears in exactly one item."""
+
+
+class _Stopped(Exception):
+    pass
+
+
+def now_s():
+    return dt.datetime.now().strftime("%H:%M")
+
+
+def check_folder(raw):
+    """-> (Path, error). Refuses drive roots, your home folder itself and system folders."""
+    if not raw or not raw.strip():
+        return None, "Folder path dao."
+    p = Path(os.path.expanduser(raw.strip().strip("\"'"))).resolve()
+    low = p.as_posix().lower().rstrip("/")
+    if p == Path(p.anchor) or p == Path.home().resolve():
+        return None, "Eta drive root ba tomar home folder. Ekta alada project folder dao (jemon D:\\hackathon\\myproject)."
+    if any(low == b or low.startswith(b + "/") for b in BAD_ROOTS):
+        return None, "Eta system folder, ekhane build korbo na."
+    if p.exists() and not p.is_dir():
+        return None, "Eta folder na, file."
+    return p, None
+
+
+def gather_spec(root, limit=24000):
+    """Every spec-like text file in the folder (and spec/, docs/). -> (text, [relative names])."""
+    found = []
+    for d in (root, root / "spec", root / "docs"):
+        if d.is_dir():
+            for f in sorted(d.iterdir()):
+                if f.is_file() and f.suffix.lower() in SPEC_EXT and f.name.lower() != PROGRESS.lower():
+                    found.append(f)
+    found.sort(key=lambda f: (0 if f.stem.lower() in SPEC_FIRST else 1, f.as_posix()))
+    parts, names, used = [], [], 0
+    for f in found:
+        try:
+            t = f.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if not t:
+            continue
+        t = t[:max(2000, limit - used)]
+        parts.append(f"===== {f.relative_to(root).as_posix()} =====\n{t}")
+        names.append(f.relative_to(root).as_posix())
+        used += len(t)
+        if used >= limit:
+            break
+    return "\n\n".join(parts), names
+
+
+def norm(f):
+    f = str(f).strip().replace("\\", "/")
+    while f.startswith("./"):
+        f = f[2:]
+    return f
+
+
+def digest(path, text):
+    """Cheap interface summary of a written file, so later files use the right names."""
+    if path.endswith(".py"):
+        keep = [ln.rstrip() for ln in text.splitlines() if re.match(r"\s{0,4}(def |class |async def |from |import )", ln)]
+    else:
+        keep = [ln.rstrip() for ln in text.splitlines()[:6]]
+    return "\n".join(keep[:35])
+
+
+class Builder:
+    def __init__(self, cfg, router, chan, search=None, bus=None, incoming="incoming", last_file="last_project.json"):
+        self.cfg, self.router, self.chan, self.search = cfg, router, chan, search
+        self.bc = cfg.get("builder", {})
+        self.bus = bus or NullBus()
+        self.incoming, self.last_file = incoming, last_file
+        self.task = None
+        self.stop = False
+        self.root = self.state = None
+        self.spec = ""
+        self._episode = False  # inside a "limits are out" pause, user already told
+
+    # ================= commands =================
+    def commands(self):
+        return {"/build": self.cmd_build, "/progress": lambda t: self.progress_text(), "/stop": self.cmd_stop, "/go": self.cmd_go}
+
+    def cmd_build(self, text):
+        parts = text.split(None, 1)
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if not rest:
+            return ("Use: /build <folder> [spec.md]\nJemon: /build D:\\hackathon\\myproject\n"
+                    "Folder er bhitor .md spec file rakho (ba Telegram e file pathao), ami folder structure banabo, "
+                    "ekta ekta file likhbo, PROGRESS.md e track rakhbo. Space thakle folder ta \"quote\" e dao.")
+        if os.path.isdir(os.path.expanduser(rest.strip("\"'"))):
+            folder, spec = rest, ""
+        elif rest[0] in "\"'":
+            end = rest.find(rest[0], 1)
+            folder, spec = rest[1:end if end > 0 else None], rest[end + 1:].strip() if end > 0 else ""
+        else:
+            folder, _, spec = rest.partition(" ")
+        return self.start(folder, spec.strip().strip("\"'"))
+
+    def cmd_stop(self, text):
+        if not self.running():
+            return "Kono project cholche na."
+        self.stop = True
+        return "⏸ Stop korchi. Cholte thaka file ta shesh hole (ba limit wait theke) thambo. Abar chalate: /go"
+
+    def cmd_go(self, text):
+        if self.running():
+            self.stop = False
+            return "Already cholche."
+        if self.root and (self.root / STATE).is_file():
+            return self.start(str(self.root))
+        last = self._last()
+        return self.start(last) if last else "Kono project nai. /build <folder> diye shuru koro."
+
+    def running(self):
+        return bool(self.task and not self.task.done())
+
+    def start(self, folder, spec_name="", spec_text=""):
+        """Used by Telegram and the web UI. Returns a message for the user."""
+        if self.running():
+            return f"Ekhon already build cholche: {self.state['name'] if self.state else ''}. Age /stop dao."
+        root, err = check_folder(folder)
+        if err:
+            return "❌ " + err
+        self.stop = False
+        self.task = asyncio.create_task(self._guarded(root, spec_name, spec_text))
+        return f"🏗 Build shuru: {root}\nProgress: {root / PROGRESS} (ba /progress)"
+
+    def _last(self):
+        try:
+            return json.load(open(self.last_file, encoding="utf-8")).get("path")
+        except (OSError, ValueError):
+            return None
+
+    def resume_last(self):
+        """Called at startup: pick up a project that was building / waiting for limits when the program stopped."""
+        last = self._last()
+        if not last:
+            return None
+        try:
+            st = json.load(open(Path(last) / STATE, encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if st.get("status") in ("building", "planning", "waiting_limits"):
+            return self.start(last)
+        return None
+
+    def progress_text(self):
+        st = self.state
+        if not st:
+            last = self._last()
+            return "Kono project cholche na." + (f"\nShesh project: {last} (/go diye chalu)" if last else "")
+        done = sum(i["status"] == "done" for i in st["items"])
+        cur = next((i for i in st["items"] if i["status"] == "doing"), None)
+        lines = [f"📁 {st['name']}: {done}/{len(st['items'])} file done, status: {st['status']}"]
+        if cur:
+            lines.append(f"▶️ Ekhon: {cur['files'][0]}")
+        if st.get("waiting_until"):
+            lines.append(f"⏳ Limit er jonno wait, ~{dt.datetime.fromtimestamp(st['waiting_until']):%H:%M} e abar try")
+        blocked = [i for i in st["items"] if i["status"] == "blocked"]
+        if blocked:
+            lines.append("⛔ Atke ache: " + ", ".join(i["files"][0] for i in blocked[:6]))
+        return "\n".join(lines)
+
+    # ================= state + PROGRESS.md =================
+    def save(self, note=None):
+        st = self.state
+        st["updated"] = dt.datetime.now().isoformat(timespec="seconds")
+        if note:
+            st["log"] = (st.get("log", []) + [f"{now_s()} {note}"])[-30:]
+            self.bus.emit("feed", who="build-lead", text=note)
+        tmp = self.root / (STATE + ".tmp")
+        tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.root / STATE)
+        (self.root / PROGRESS).write_text(self.render(), encoding="utf-8")
+        self.emit_project()
+
+    def render(self):
+        st = self.state
+        items = st["items"]
+        done = sum(i["status"] == "done" for i in items)
+        label = {"planning": "Planning", "building": "Building", "waiting_limits": "Paused: free API limits are used up",
+                 "stopped": "Stopped by you (send /go to continue)", "done": "Completed", "failed": "Failed"}.get(st["status"], st["status"])
+        out = [f"# {st['name']}: progress", "",
+               f"_Kept up to date by the agent team. Last update {dt.datetime.now():%Y-%m-%d %H:%M}._", "",
+               f"**Status:** {label}  ", f"**Files:** {done} of {len(items)} done"]
+        if st.get("waiting_until"):
+            out.append(f"  \n**Next try:** about {dt.datetime.fromtimestamp(st['waiting_until']):%H:%M} (limits reset)")
+        out += ["", "## What we are building", "", st.get("summary", ""), "", "## Folder structure", ""]
+        out += [f"- `{d}/`" for d in st.get("dirs", [])] or ["- (project root only)"]
+        out += ["", "## Checklist", ""]
+        for i in items:
+            box = {"done": "[x]", "blocked": "[!]"}.get(i["status"], "[ ]")
+            line = f"- {box} {i['id']}. " + ", ".join(f"`{f}`" for f in i["files"]) + f": {i['title']}"
+            if i["status"] == "doing":
+                line += "  (in progress)"
+            if i["status"] == "blocked":
+                line += f"  (BLOCKED: {i.get('note', '')[:140]})"
+            elif i["status"] == "done" and i.get("note"):
+                line += f"  ({i['note'][:100]})"
+            out.append(line)
+        out += ["", "## Log", ""] + [f"- {x}" for x in reversed(st.get("log", []))]
+        return "\n".join(out) + "\n"
+
+    def emit_project(self):
+        st = self.state
+        if not st:
+            return
+        self.bus.emit("project", project={
+            "name": st["name"], "folder": str(self.root), "status": st["status"], "waiting_until": st.get("waiting_until"),
+            "done": sum(i["status"] == "done" for i in st["items"]), "total": len(st["items"]),
+            "items": [{"id": i["id"], "path": i["files"][0], "n": len(i["files"]), "status": i["status"]} for i in st["items"]]})
+
+    # ================= agents on the office floor =================
+    def desk(self, who, status, say=""):
+        self.bus.agent(who, status, say)
+
+    def all_desks(self, status, say=""):
+        for w in ("build-lead", "build-1", "build-2"):
+            self.desk(w, status, say)
+
+    # ================= running =================
+    async def _guarded(self, root, spec_name, spec_text):
+        self.root = root
+        try:
+            await self.run_project(root, spec_name, spec_text)
+        except _Stopped:
+            self.state["status"] = "stopped"
+            self.state.pop("waiting_until", None)
+            self.save("Stopped by you")
+            self.all_desks("idle")
+            await self.chan.send(f"⏸ Stopped. {self.progress_text()}\nAbar chalate: /go")
+        except NoKeys as e:
+            await self._fail(f"Shob API key reject hoise ({e}). Key gulo thik koro, tarpor /go dao.")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            await self._fail(f"{type(e).__name__}: {clip(str(e), 300)}")
+
+    async def _fail(self, why):
+        if self.state:
+            self.state["status"] = "failed"
+            self.state.pop("waiting_until", None)
+            self.save(f"Failed: {why[:120]}")
+        self.all_desks("error", "Stopped")
+        await self.chan.send(f"❌ Build atke gese: {why}\nProgress save kora ache. Thik kore /go dao.")
+
+    async def run_project(self, root, spec_name, spec_text):
+        root.mkdir(parents=True, exist_ok=True)
+        self.ws = Workspace(root, self.bc.get("sandbox_docker_image", ""), protected=(STATE, PROGRESS))
+        self.state = self._load(root)
+        json.dump({"path": str(root)}, open(self.last_file, "w", encoding="utf-8"))
+        if self.state and self.state["status"] == "done" and not spec_text:
+            await self.chan.send(f"✅ {self.state['name']} aage-i complete. Notun kore korte {STATE} muche /build dao.")
+            return
+        if self.state:
+            for i in self.state["items"]:
+                if i["status"] in ("doing", "blocked"):
+                    i["status"], i["attempts"] = "todo", 0
+            self.state["status"] = "building"
+            self.spec = gather_spec(root)[0]
+            self.save("Resumed")
+            await self.chan.send(f"▶️ Resume: {self.progress_text()}")
+        else:
+            self.state = {"name": root.name, "status": "planning", "summary": "", "dirs": [], "items": [], "log": []}
+            self.save("Planning")
+            await self.plan(root, spec_name, spec_text)
+        await self.build_all()
+
+    def _load(self, root):
+        try:
+            st = json.load(open(root / STATE, encoding="utf-8"))
+            return st if isinstance(st.get("items"), list) and st["items"] else None
+        except (OSError, ValueError):
+            return None
+
+    # ---------- planning ----------
+    async def plan(self, root, spec_name, spec_text):
+        self.all_desks("idle")
+        self.desk("build-lead", "thinking", "Reading the spec")
+        sd = root / "spec"
+        if spec_text.strip():
+            sd.mkdir(exist_ok=True)
+            (sd / "SPEC.md").write_text(spec_text.strip() + "\n", encoding="utf-8")
+        if os.path.isdir(self.incoming):  # files you sent the bot on Telegram
+            for f in sorted(Path(self.incoming).iterdir()):
+                if f.is_file() and f.suffix.lower() in SPEC_EXT:
+                    sd.mkdir(exist_ok=True)
+                    os.replace(f, sd / f.name)
+        if spec_name and (root / spec_name).is_file() is False and os.path.isfile(os.path.expanduser(spec_name)):
+            sd.mkdir(exist_ok=True)
+            (sd / Path(spec_name).name).write_text(Path(os.path.expanduser(spec_name)).read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+        self.spec, names = gather_spec(root)
+        if not self.spec:
+            ans = await self.chan.ask("Folder e kono .md spec file paini. Project er description / spec ta ekhane paste koro "
+                                      "(ba Telegram e .md file pathao, tarpor ekta kono reply dao).")
+            sd.mkdir(exist_ok=True)
+            if len(ans.strip()) > 40:
+                (sd / "SPEC.md").write_text(ans.strip() + "\n", encoding="utf-8")
+            self.spec, names = gather_spec(root)
+            if not self.spec:
+                raise ValueError("no spec found; put a .md file in the folder and run /build again")
+        max_items = int(self.bc.get("max_items", 40))
+        msgs = [{"role": "system", "content": PLAN_SYSTEM.replace("{max_items}", str(max_items))},
+                {"role": "user", "content": f"PROJECT FOLDER NAME: {root.name}\n\nSPEC FILES: {', '.join(names)}\n\n{clip(self.spec, 20000)}"}]
+        plan = None
+        for attempt in range(3):
+            out = await self.llm("manager", msgs, "build-lead", "Planning the folder structure")
+            try:
+                plan = self.valid_plan(extract_json(out), max_items)
+                break
+            except (ValueError, KeyError, TypeError) as e:
+                msgs += [{"role": "assistant", "content": out},
+                         {"role": "user", "content": f"That plan is not usable ({e}). Reply with the corrected JSON object only."}]
+        if not plan:
+            raise ValueError("the planner did not return a usable plan after 3 tries")
+        dirs = []
+        for d in plan["dirs"]:
+            try:
+                self.ws._safe(d)
+                (root / d).mkdir(parents=True, exist_ok=True)
+                dirs.append(d)
+            except Exception:
+                continue
+        self.state = {"version": 1, "name": root.name, "status": "building", "summary": plan["summary"], "dirs": dirs,
+                      "items": plan["items"], "spec_files": names, "started": dt.datetime.now().isoformat(timespec="seconds"), "log": []}
+        self.save(f"Plan ready: {len(plan['items'])} items, {len(dirs)} folders")
+        self.desk("build-lead", "working", "Plan ready")
+        await self.chan.send(f"📋 Plan ready: {root.name}\n{plan['summary']}\n{sum(len(i['files']) for i in plan['items'])} file, "
+                             f"{len(dirs)} folder. Ekhon ekta ekta kore likhchi. Progress: {root / PROGRESS}")
+
+    def valid_plan(self, p, max_items):
+        if not isinstance(p.get("items"), list) or not p["items"]:
+            raise ValueError("no items")
+        seen, items = set(), []
+        for it in p["items"][:max_items]:
+            files = []
+            for f in it.get("files") or ([it["path"]] if it.get("path") else []):
+                f = norm(f)
+                try:
+                    self.ws._safe(f, write=True)
+                except Exception:
+                    continue
+                if f and f not in seen:
+                    seen.add(f)
+                    files.append(f)
+            if files:
+                items.append({"id": len(items) + 1, "files": files[:3], "title": str(it.get("title") or files[0])[:90],
+                              "purpose": str(it.get("purpose", ""))[:700],
+                              "depends_on": [d for d in it.get("depends_on", []) if isinstance(d, int) and d < len(items) + 1],
+                              "status": "todo", "attempts": 0, "note": ""})
+        if not items:
+            raise ValueError("no valid file paths")
+        dirs = [str(d).strip().replace("\\", "/").strip("/") for d in p.get("dirs", []) if isinstance(d, str)]
+        return {"summary": str(p.get("summary", ""))[:600], "dirs": [d for d in dirs if d], "items": items}
+
+    # ---------- the main loop ----------
+    async def build_all(self):
+        st = self.state
+        total = len(st["items"])
+        marks = {25, 50, 75}
+        for it in st["items"]:
+            if it["status"] != "todo":
+                continue
+            self.check_stop()
+            await self.do_item(it)
+            done = sum(i["status"] == "done" for i in st["items"])
+            pct = done * 100 // total
+            hit = [m for m in sorted(marks) if pct >= m]
+            if hit:
+                marks -= set(hit)
+                await self.chan.send(f"📈 {done}/{total} file done ({pct}%)")
+            await asyncio.sleep(float(self.bc.get("between_items_sec", 2)))
+        problems = await self.final_check()
+        blocked = [i for i in st["items"] if i["status"] == "blocked"]
+        done = sum(i["status"] == "done" for i in st["items"])
+        st["status"] = "done"
+        st.pop("waiting_until", None)
+        self.save(f"Finished: {done}/{total} done, {len(blocked)} blocked")
+        self.all_desks("done", "Project finished")
+        msg = f"✅ Task completed: {st['name']}\n{done}/{total} file likha hoyeche. Folder: {self.root}"
+        if blocked:
+            msg += "\n⛔ Atke ache (/go dile abar chesta korbe): " + ", ".join(i["files"][0] for i in blocked[:8])
+        if problems:
+            msg += "\n⚠️ Syntax shomossha: " + ", ".join(problems[:8])
+        await self.chan.send(msg)
+        try:
+            await self.chan.send_file(str(self.root / PROGRESS))
+        except Exception:
+            pass
+
+    def check_stop(self):
+        if self.stop:
+            raise _Stopped()
+
+    async def do_item(self, it):
+        st, root = self.state, self.root
+        it["status"] = "doing"
+        it["attempts"] += 1
+        first = it["files"][0]
+        self.save(f"Started #{it['id']} {first}")
+        self.desk("build-lead", "working", f"Assigning {first}")
+        self.bus.emit("handoff", frm="build-lead", to="build-1", label=first.split("/")[-1])
+        try:
+            note = await self.write_files(it)
+            it["status"], it["note"] = "done", note[:120]
+            self.save(f"Done #{it['id']} {first}")
+            self.desk("build-1", "done", "Delivered")
+            self.bus.emit("handoff", frm="build-1", to="build-lead", label="Done")
+        except (_Stopped, NoKeys, asyncio.CancelledError):
+            it["status"] = "todo"
+            it["attempts"] -= 1
+            self.save()
+            raise
+        except Exception as e:
+            it["note"] = str(e)[:200]
+            it["status"] = "todo" if it["attempts"] < int(self.bc.get("max_attempts", 3)) else "blocked"
+            self.save(f"#{it['id']} {first} failed ({it['status']}): {clip(str(e), 100)}")
+            self.desk("build-1", "error", "Could not finish this file")
+            if it["status"] == "todo":
+                await self.do_item(it)
+
+    def item_prompt(self, it):
+        st, root = self.state, self.root
+        by_id = {i["id"]: i for i in st["items"]}
+        plan_lines = []
+        for i in st["items"]:
+            mark = "OK " if i["status"] == "done" else "-- "
+            plan_lines.append(f"{mark}{', '.join(i['files'])}: {i['title']}")
+        parts = [f"PROJECT SPEC (excerpt):\n{clip(self.spec, int(self.bc.get('spec_chars', 9000)))}",
+                 f"PLAN: {st['summary']}", "FILES IN THE PLAN (OK = already written):\n" + "\n".join(plan_lines)]
+        deps, used = [], 0
+        for d in it["depends_on"]:
+            for f in by_id.get(d, {}).get("files", []):
+                p = root / f
+                if p.is_file() and used < 12000:
+                    t = clip(p.read_text(encoding="utf-8", errors="replace"), 3500)
+                    used += len(t)
+                    deps.append(f"--- {f} ---\n{t}")
+        if deps:
+            parts.append("CODE YOU DEPEND ON (already written, use it exactly as is):\n" + "\n\n".join(deps))
+        dig = []
+        for i in st["items"]:
+            if i["status"] == "done" and i["id"] not in it["depends_on"]:
+                for f in i["files"]:
+                    p = root / f
+                    if p.is_file():
+                        dig.append(f"--- {f} ---\n{digest(f, p.read_text(encoding='utf-8', errors='replace'))}")
+        if dig:
+            parts.append("OTHER WRITTEN FILES (interfaces only):\n" + clip("\n".join(dig), 6000))
+        parts.append(f"YOUR TASK: item #{it['id']} {it['title']}\nWrite exactly these files: {', '.join(it['files'])}\nWhat they must do: {it['purpose']}")
+        if it.get("note") and it["attempts"] > 1:
+            parts.append(f"A previous attempt failed: {it['note']}")
+        return "\n\n".join(parts)
+
+    async def write_files(self, it):
+        ws, root = self.ws, self.root
+        msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": self.item_prompt(it)}]
+        written, summary = set(), None
+        for step in range(int(self.bc.get("steps", 8))):
+            self.check_stop()
+            out = await self.llm("coder", msgs, "build-1", f"Writing {it['files'][0]}")
+            acts = parse_actions(out)
+            if not acts:
+                msgs += [{"role": "assistant", "content": out},
+                         {"role": "user", "content": "No @@ commands found. Write the files with @@write blocks, then @@done."}]
+                continue
+            results = []
+            for name, arg, body in acts:
+                if name == "done":
+                    summary = arg or "done"
+                    break
+                r = await ws.execute(name, arg, body, self.search)
+                if name == "write" and not r.startswith("ERROR"):
+                    written.add(norm(arg))
+                    self.desk("build-1", "working", f"Wrote {arg.strip()[:40]}")
+                results.append(r)
+            missing = [f for f in it["files"] if f not in written and not (summary and (root / f).is_file())]
+            if not missing:
+                self.desk("build-2", "working", "Checking syntax")
+                self.bus.emit("handoff", frm="build-1", to="build-2", label="Check")
+                errs = self.syntax_errors(it["files"])
+                if not errs:
+                    self.desk("build-2", "done", "Looks fine")
+                    return summary or f"wrote {', '.join(it['files'])}"
+                self.desk("build-2", "error", "Found an error")
+                results.append("SYNTAX CHECK FAILED, fix these files and write them again completely:\n" + "\n".join(errs))
+                summary = None
+            elif summary is not None:
+                results.append(f"You said @@done but these files are not written: {', '.join(missing)}. Write them now.")
+                summary = None
+            else:
+                results.append(f"Still to write: {', '.join(missing)}")
+            msgs += [{"role": "assistant", "content": out}, {"role": "user", "content": "\n\n".join(results)}]
+            if len(msgs) > 12:
+                msgs = msgs[:2] + msgs[-8:]
+        raise RuntimeError(f"step limit reached, not finished: {', '.join(it['files'])}")
+
+    def syntax_errors(self, files):
+        errs = []
+        for f in files:
+            p = self.root / f
+            try:
+                src = p.read_text(encoding="utf-8", errors="replace")
+                if f.endswith(".py"):
+                    compile(src, f, "exec")  # parses only, never runs the code
+                elif f.endswith(".json"):
+                    json.loads(src)
+            except SyntaxError as e:
+                errs.append(f"{f} line {e.lineno}: {e.msg}")
+            except ValueError as e:
+                errs.append(f"{f}: invalid JSON ({e})")
+            except OSError:
+                errs.append(f"{f}: file missing")
+        return errs
+
+    async def final_check(self):
+        self.desk("build-2", "working", "Final check of every file")
+        bad = []
+        for it in self.state["items"]:
+            if it["status"] == "done":
+                bad += self.syntax_errors(it["files"])
+        return bad
+
+    # ================= one LLM call that survives rate limits =================
+    async def llm(self, prefer, msgs, who, doing):
+        order = [prefer] + [r for r in self.bc.get("roles", ["coder", "writer", "research", "manager", "reviewer"])
+                            if r != prefer and r in self.cfg["roles"]]
+        while True:
+            self.desk(who, "thinking", doing)
+            waits, dead = [], 0
+            for role in order:
+                try:
+                    out = await self.router.complete(role, msgs, max_wait=0)
+                except LimitsHit as e:
+                    waits.append(e.wait if e.wait is not None else 60)
+                    continue
+                except NoKeys:
+                    dead += 1
+                    continue
+                if self._episode:
+                    self._episode = False
+                    self.state["status"] = "building"
+                    self.state.pop("waiting_until", None)
+                    self.save("Limits are back, continuing")
+                    await self.chan.send("▶️ Limit ferot ashche, kaj abar cholche.")
+                return out
+            if dead == len(order):
+                raise NoKeys("all keys rejected")
+            await self.wait_for_limits(min(waits) if waits else 60)
+
+    async def wait_for_limits(self, wait):
+        wait = max(float(self.bc.get("min_sleep_sec", 15)), min(wait + 5, float(self.bc.get("max_sleep_min", 120)) * 60))
+        st = self.state
+        st["status"], st["waiting_until"] = "waiting_limits", time.time() + wait
+        done = sum(i["status"] == "done" for i in st["items"])
+        self.save(f"Free limits used up. Next try about {dt.datetime.fromtimestamp(st['waiting_until']):%H:%M}")
+        self.all_desks("waiting", f"Limits out, back ~{dt.datetime.fromtimestamp(st['waiting_until']):%H:%M}")
+        if not self._episode:
+            self._episode = True
+            await self.chan.send(f"⏳ Shob free key er limit shesh. {done}/{len(st['items'])} file done, kaj save kora ache ({PROGRESS}). "
+                                 f"~{dt.datetime.fromtimestamp(st['waiting_until']):%H:%M} e abar try korbo, limit reset hoile nijei cholbe. "
+                                 "PC ta on rakho (off hole /build dile ba main.py abar chalale ekhan theke-i chalu hobe).")
+        end = time.time() + wait
+        while time.time() < end:
+            self.check_stop()
+            await asyncio.sleep(min(5, max(0.05, end - time.time())))

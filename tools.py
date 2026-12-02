@@ -64,8 +64,9 @@ def parse_actions(text):
 
 
 class Workspace:
-    def __init__(self, root, docker_image="", docker_network="bridge", timeout=120):
+    def __init__(self, root, docker_image="", docker_network="bridge", timeout=120, protected=()):
         self.root = Path(root).resolve()
+        self.protected = {x.lower() for x in protected}  # files only the system may write (progress tracker, state)
         self.docker_image, self.docker_network, self.timeout = docker_image, docker_network, timeout
 
     # ---------- paths ----------
@@ -81,6 +82,8 @@ class Workspace:
         if ".git" in parts or ".agent_home" in parts:
             raise ToolError("that path is not allowed")
         n = p.name.lower()
+        if write and "/".join(parts).lower() in self.protected:
+            raise ToolError(f"{rel} is managed by the system, do not write it")
         if write and ((n.startswith(".env") and not n.endswith((".example", ".sample")))
                       or n.endswith((".pem", ".key")) or n.startswith("id_rsa")):
             raise ToolError("refusing to write a secret-like file")

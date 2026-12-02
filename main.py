@@ -9,6 +9,7 @@ from manager import Manager
 from autopilot import Autopilot
 from events import Bus, NullBus
 from router import Router
+from builder import Builder
 from search import Search
 
 
@@ -52,13 +53,20 @@ async def main():
         else:
             print("autopilot needs Telegram (TELEGRAM_TOKEN) or the web UI (web.enabled); skipping it.")
 
+    builder = None
+    if cfg.get("builder", {}).get("enabled", True) and (token or web_on):
+        builder = holder["builder"] = Builder(cfg, router, chan, search=search, bus=bus)
+        commands.update(builder.commands())
+
     if web_on:
         from server import start_web
-        await start_web(bus, chan, cfg, outdir=manager.outdir, router=router, search=search)
+        await start_web(bus, chan, cfg, outdir=manager.outdir, router=router, search=search, builder=builder)
 
     asyncio.create_task(chan.poll())
     await chan.send("Manager online. Task pathao. (/status key health, /work kaj dao, /backlog, /today)"
                     if "ap" in holder else "Manager online. Task pathao. (/status diye key health dekho)")
+    if builder and (note := builder.resume_last()):
+        await chan.send("🔁 Agekar project ta ashomapto chhilo, abar chalu korchi.\n" + note)
     while True:
         goal = await chan.next_goal()
         try:

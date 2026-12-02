@@ -4,6 +4,7 @@ import aiohttp, yaml
 from channels import Fanout
 from events import Bus
 from manager import Manager
+from builder import Builder
 from router import Router
 from server import start_web
 
@@ -28,14 +29,16 @@ async def main():
     cfg["web"] = {"enabled": True, "port": 8791}
     cfg["autopilot"]["enabled"] = False
     cfg["departments"]["research"]["search"] = False
-    bus = Bus(cfg)
+    if os.path.exists('/tmp/web_office.json'): os.remove('/tmp/web_office.json')
+    bus = Bus(cfg, store='/tmp/web_office.json')
     chan = Fanout(None, bus, {"/status": lambda t: "all good"}, outdir="/tmp/web_out")
     os.makedirs("/tmp/web_out", exist_ok=True)
     mgr = Manager(cfg, FakeRouter(), chan, outdir="/tmp/web_out", db="/tmp/web.db", bus=bus)
     cfg["key_store"] = "/tmp/web_keys.json"
     if os.path.exists(cfg["key_store"]): os.remove(cfg["key_store"])
     router = Router(cfg)
-    runner, token = await start_web(bus, chan, cfg, outdir="/tmp/web_out", router=router)
+    builder = Builder(cfg, FakeRouter(), chan, last_file="/tmp/web_last.json")
+    runner, token = await start_web(bus, chan, cfg, outdir="/tmp/web_out", router=router, builder=builder)
     base = "http://127.0.0.1:8791"
 
     async def loop():
@@ -74,6 +77,19 @@ async def main():
         assert (await r3.json())["ok"] and not [k for k in router.list_keys() if k["name"] == "Aria's key"]
         assert SECRET not in open(cfg["key_store"]).read()
         assert (await http.post(base + "/api/keys", json={"provider": "gemini", "key": SECRET, "name": "n", "role": "research"})).status == 403
+
+        # --- editing agents and departments, starting a project
+        r = await http.post(base + "/api/edit", json={"kind": "agent", "id": "research-1", "name": "Imran <b>H</b>", "role": "Senior Researcher"}, headers=H)
+        assert r.status == 200
+        a = next(p for d in bus.office["depts"] for p in [d["lead"]] + d["workers"] if p["id"] == "research-1")
+        assert a["name"] == "Imran bH/b" or "<" not in a["name"], a
+        assert (await http.post(base + "/api/edit", json={"kind": "agent", "id": "nope", "name": "x", "role": "y"}, headers=H)).status == 422
+        r = await http.post(base + "/api/edit", json={"kind": "dept", "id": "research", "title": "Insights", "system": "You are a very careful researcher."}, headers=H)
+        assert r.status == 200 and cfg["departments"]["research"]["system"].startswith("You are a very careful")
+        assert json.load(open("/tmp/web_office.json"))["depts"]["research"]["title"] == "Insights"
+        assert (await http.post(base + "/api/edit", json={"kind": "agent", "id": "manager", "name": "N", "role": "R"})).status == 403
+        r = await http.post(base + "/api/build", json={"folder": "/"}, headers=H)
+        assert r.status == 422, await r.text()
 
         # --- command through the API
         r = await http.post(base + "/api/task", json={"goal": "/status"}, headers={"X-Token": token})

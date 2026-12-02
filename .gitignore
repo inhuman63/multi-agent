@@ -4,3 +4,7 @@ outputs/
 __pycache__/
 keys.local.json
 keys.local.json.tmp
+office.local.json
+office.local.json.tmp
+last_project.json
+incoming/

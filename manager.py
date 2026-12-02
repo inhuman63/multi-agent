@@ -271,4 +271,6 @@ class Manager:
 
     def _reset_agents(self):
         for aid in list(getattr(self.bus, "agents", {})):
+            if aid.startswith("build-") or aid == "autopilot":  # those teams keep working on their own jobs
+                continue
             self.bus.agent(aid, "idle", "")

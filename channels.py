@@ -27,6 +27,8 @@ class Telegram:
 
     def __init__(self, token, chat_id, commands=None):
         self.base = f"https://api.telegram.org/bot{token}"
+        self.file_base = f"https://api.telegram.org/file/bot{token}"
+        self.incoming = "incoming"  # spec files you send the bot land here; /build moves them into the project folder
         self.chat_id = int(chat_id) if chat_id else None
         self.commands = commands if commands is not None else {}  # "/status" -> fn(text) -> str
         self.http = httpx.AsyncClient(timeout=70)
@@ -68,9 +70,13 @@ class Telegram:
                 for u in r.json().get("result", []):
                     offset = u["update_id"] + 1
                     m = u.get("message") or {}
-                    text = m.get("text")
-                    if not text or m.get("chat", {}).get("id") != self.chat_id:
+                    if m.get("chat", {}).get("id") != self.chat_id:
                         continue  # ignore everyone except you
+                    text = m.get("text") or m.get("caption")
+                    if m.get("document"):
+                        await self._save_document(m["document"], has_caption=bool(text))
+                    if not text:
+                        continue
                     cmd = text.split()[0].split("@")[0].lower()  # "/status@MyBot" -> "/status"
                     if cmd in self.commands:
                         res = self.commands[cmd](text)  # handlers get the full text, may be async
@@ -83,6 +89,23 @@ class Telegram:
                         await self.inbox.put(text)
             except Exception:
                 await asyncio.sleep(5)
+
+
+    async def _save_document(self, doc, has_caption):
+        """A .md/.txt you send the bot is kept as a project spec (max 1 MB). Anything else is ignored."""
+        name = os.path.basename(doc.get("file_name") or "")
+        if not name.lower().endswith((".md", ".markdown", ".txt")) or doc.get("file_size", 0) > 1_000_000:
+            await self.send("Shudhu .md / .txt spec file nite pari (1 MB er niche).")
+            return
+        r = await self.http.get(f"{self.base}/getFile", params={"file_id": doc["file_id"]})
+        path = r.json()["result"]["file_path"]
+        data = (await self.http.get(f"{self.file_base}/{path}")).content
+        safe = "".join(c for c in name if c.isalnum() or c in "._- ")[:80] or "spec.md"
+        os.makedirs(self.incoming, exist_ok=True)
+        with open(os.path.join(self.incoming, safe), "wb") as f:
+            f.write(data)
+        if not has_caption:
+            await self.send(f"📥 {safe} peyechi. Ekhon /build <folder> dao, eta oi project er spec hobe.")
 
 
 async def find_chat_id(token):

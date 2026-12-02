@@ -70,3 +70,22 @@ In the Office UI every room (and the Front office) has an **Add key** button, an
 - Keys are saved only on your computer in `keys.local.json` (git-ignored, owner-only file permissions).
 - The browser only ever receives the first 3 and last 3 characters (`AIz***xyz`). The full key is never sent back.
 - Keys from `.env` show as "from .env" and can only be removed by editing `.env`.
+
+## Project builder (build a whole hackathon project in one folder)
+Pick a folder, put your `.md` spec files in it (or send them to the bot on Telegram, or paste the spec in the office UI), then:
+
+    /build D:\hackathon\myproject          (Telegram, or the "Build a whole project" card in the office UI)
+
+What happens:
+1. The manager model reads every `.md`/`.txt` in the folder (also `spec/` and `docs/`) and plans a folder structure and an ordered list of files. The folders are created first.
+2. `PROGRESS.md` (checklist, status, log) and `.agent_state.json` (the real state) are written into that folder and updated after every file. The agents cannot write these two files.
+3. Files are written one by one, each seeing the spec, the plan and the files it depends on. After each file the system checks Python/JSON syntax itself and sends errors back for a fix.
+4. When every free key is rate-limited the build saves, tells you once on Telegram, and sleeps until the first key is free again, then continues exactly where it stopped. It tries every role's models (`builder.roles`), so any key with quota left gets used. If the PC was off, run `/build` with the same folder again, or just start `main.py`: unfinished builds resume by themselves.
+5. At the end you get "Task completed" on Telegram (and the web UI) with PROGRESS.md attached.
+
+Other commands: `/progress`, `/stop`, `/go`. Settings are in `config.yaml` under `builder:`. A file that fails 3 times is marked blocked and the rest continue; `/go` retries blocked files.
+
+Limits: it only writes inside the chosen folder (never `.git`, `.env` or outside it) and never runs your code, apart from the allowlisted `@@run` commands (python/pytest/pip/node/npm). Free models make mistakes, so read the result and run it yourself before you trust it.
+
+### Editing agents
+Click any desk in the office UI to rename that agent or change its job title. The **Edit** button on a room changes the department name and, for the configured departments, the instructions every agent in that room is given. Saved in `office.local.json` (git-ignored).

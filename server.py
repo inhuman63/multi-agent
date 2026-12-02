@@ -15,7 +15,7 @@ from aiohttp import web
 WEB_DIR = Path(__file__).parent / "web"
 
 
-def make_app(bus, chan, outdir, token, allowed_hosts, router=None):
+def make_app(bus, chan, outdir, token, allowed_hosts, router=None, builder=None):
     def ok_token(request):
         given = request.headers.get("X-Token") or request.query.get("k", "")
         return secrets.compare_digest(given, token)
@@ -73,6 +73,29 @@ def make_app(bus, chan, outdir, token, allowed_hosts, router=None):
             return web.json_response({"error": "bad request"}, status=400)
         return web.json_response({"ok": done})
 
+    async def api_build(request):
+        """Start (or resume) building a project in a folder you choose."""
+        if not builder:
+            return web.json_response({"ok": False, "message": "The project builder is turned off in config.yaml."}, status=400)
+        try:
+            d = await request.json()
+            msg = builder.start(str(d["folder"]), str(d.get("spec_name", "")), str(d.get("spec_text", ""))[:200_000])
+        except Exception:
+            return web.json_response({"ok": False, "message": "Bad request."}, status=400)
+        return web.json_response({"ok": not msg.startswith("❌"), "message": msg}, status=200 if not msg.startswith("❌") else 422)
+
+    async def api_edit(request):
+        """Rename an agent / department or change a department's instructions."""
+        try:
+            d = await request.json()
+            if d.get("kind") == "agent":
+                ok, msg = bus.edit_agent(str(d["id"]), d["name"], d["role"])
+            else:
+                ok, msg = bus.edit_dept(str(d["id"]), d["title"], d.get("system"))
+        except Exception:
+            return web.json_response({"ok": False, "message": "Bad request."}, status=400)
+        return web.json_response({"ok": ok, "message": msg}, status=200 if ok else 422)
+
     async def api_keys(request):
         """Add or remove an API key. Replies never contain a key, only the masked list."""
         if not router:
@@ -98,7 +121,7 @@ def make_app(bus, chan, outdir, token, allowed_hosts, router=None):
 
     app = web.Application(middlewares=[guard])
     app.add_routes([web.get("/", index), web.get("/events", events), web.post("/api/task", api_task),
-                    web.post("/api/answer", api_answer), web.post("/api/keys", api_keys), web.get("/outputs/{path:.*}", outputs)])
+                    web.post("/api/answer", api_answer), web.post("/api/keys", api_keys), web.post("/api/build", api_build), web.post("/api/edit", api_edit), web.get("/outputs/{path:.*}", outputs)])
     return app
 
 
@@ -114,12 +137,12 @@ async def keys_loop(bus, router, search):
         await asyncio.sleep(2)
 
 
-async def start_web(bus, chan, cfg, outdir="outputs", router=None, search=None, token=None):
+async def start_web(bus, chan, cfg, outdir="outputs", router=None, search=None, token=None, builder=None):
     wc = cfg.get("web", {})
     host, port = wc.get("host", "127.0.0.1"), int(wc.get("port", 8787))
     token = token or secrets.token_urlsafe(24)
     allowed = set(wc.get("allowed_hosts", ["localhost", "127.0.0.1", "[::1]"]))
-    runner = web.AppRunner(make_app(bus, chan, outdir, token, allowed, router))
+    runner = web.AppRunner(make_app(bus, chan, outdir, token, allowed, router, builder))
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
     if router:

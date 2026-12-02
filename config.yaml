@@ -71,6 +71,19 @@ departments:
     description: checks everything before it reaches the user
     system: You are a strict reviewer. Find real errors and gaps; do not nitpick style.
 
+# Project builder: /build <folder> (or the Project Studio in the office UI). Builds a whole project in one folder, file by file,
+# tracks it in PROGRESS.md, waits out free-limit resets by itself and says "Task completed" when it is finished.
+builder:
+  enabled: true
+  roles: [coder, writer, research, manager, reviewer]  # tried in this order; any role whose keys still have quota gets used
+  max_items: 40               # files groups in one plan
+  steps: 8                    # model calls per file at most (normally 1-2)
+  max_attempts: 3             # then that file is marked blocked and the rest continue
+  between_items_sec: 2
+  max_sleep_min: 120          # while limits are out it re-checks at least this often
+  spec_chars: 9000            # how much of the spec each file-writing call sees
+  sandbox_docker_image: ""    # same idea as autopilot: run @@run commands in a throwaway container
+
 # Autonomous daily worker: /work <instruction> on Telegram -> backlog -> one branch + PR per item.
 # Pushes ONLY agent/* branches (never the default branch). Use a DEDICATED clone: the agent may
 # `git reset --hard` / `git clean` its own agent/* branch there.
