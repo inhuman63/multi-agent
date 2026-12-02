@@ -2,3 +2,5 @@
 *.db
 outputs/
 __pycache__/
+keys.local.json
+keys.local.json.tmp

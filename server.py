@@ -15,7 +15,7 @@ from aiohttp import web
 WEB_DIR = Path(__file__).parent / "web"
 
 
-def make_app(bus, chan, outdir, token, allowed_hosts):
+def make_app(bus, chan, outdir, token, allowed_hosts, router=None):
     def ok_token(request):
         given = request.headers.get("X-Token") or request.query.get("k", "")
         return secrets.compare_digest(given, token)
@@ -73,6 +73,22 @@ def make_app(bus, chan, outdir, token, allowed_hosts):
             return web.json_response({"error": "bad request"}, status=400)
         return web.json_response({"ok": done})
 
+    async def api_keys(request):
+        """Add or remove an API key. Replies never contain a key, only the masked list."""
+        if not router:
+            return web.json_response({"error": "no router"}, status=400)
+        try:
+            d = await request.json()
+            if d.get("action") == "remove":
+                ok = router.remove_key(str(d["id"]))
+                msg = "Removed." if ok else "That key cannot be removed here."
+            else:
+                ok, msg = router.add_key(str(d["provider"]), d["key"], d["name"], str(d["role"]))
+        except Exception:
+            return web.json_response({"ok": False, "message": "Bad request."}, status=400)
+        bus.emit("keys", keys={"llm": router.stats(), "search": None}, list=router.list_keys())
+        return web.json_response({"ok": ok, "message": msg}, status=200 if ok else 422)
+
     async def outputs(request):
         root = Path(outdir).resolve()
         p = (root / request.match_info["path"]).resolve()
@@ -82,7 +98,7 @@ def make_app(bus, chan, outdir, token, allowed_hosts):
 
     app = web.Application(middlewares=[guard])
     app.add_routes([web.get("/", index), web.get("/events", events), web.post("/api/task", api_task),
-                    web.post("/api/answer", api_answer), web.get("/outputs/{path:.*}", outputs)])
+                    web.post("/api/answer", api_answer), web.post("/api/keys", api_keys), web.get("/outputs/{path:.*}", outputs)])
     return app
 
 
@@ -91,9 +107,10 @@ async def keys_loop(bus, router, search):
     last = None
     while True:
         cur = {"llm": router.stats(), "search": search.stats() if search else None}
-        if cur != last:
-            last = cur
-            bus.emit("keys", keys=cur, searches=len(search.log) if search else 0)
+        lst = router.list_keys()
+        if (cur, lst) != last:
+            last = (cur, lst)
+            bus.emit("keys", keys=cur, list=lst, searches=len(search.log) if search else 0)
         await asyncio.sleep(2)
 
 
@@ -102,7 +119,7 @@ async def start_web(bus, chan, cfg, outdir="outputs", router=None, search=None, 
     host, port = wc.get("host", "127.0.0.1"), int(wc.get("port", 8787))
     token = token or secrets.token_urlsafe(24)
     allowed = set(wc.get("allowed_hosts", ["localhost", "127.0.0.1", "[::1]"]))
-    runner = web.AppRunner(make_app(bus, chan, outdir, token, allowed))
+    runner = web.AppRunner(make_app(bus, chan, outdir, token, allowed, router))
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
     if router:

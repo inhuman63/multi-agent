@@ -6,8 +6,10 @@ provider. A rate-limited key is put on cooldown, a dead key (401/403) is
 disabled, and the next key / next model takes over.
 """
 import asyncio
+import json
 import os
 import re
+import secrets
 import time
 
 import httpx
@@ -27,9 +29,19 @@ class _Skip(Exception):  # this model is unusable on this provider, try next spe
     pass
 
 
+def mask(value):
+    """First 3 and last 3 characters only. A fixed '***' in the middle, so the length is not leaked either."""
+    return value[:3] + "***" + value[-3:] if len(value) >= 12 else "***"
+
+
+KEY_RE = re.compile(r"^[A-Za-z0-9_.:/+=-]{8,300}$")
+
+
 class _Key:
-    def __init__(self, value, label):
+    def __init__(self, value, label, provider="", role=None, source="env", kid=None):
         self.value, self.label = value, label
+        self.provider, self.role, self.source = provider, role, source  # role None = shared by every department
+        self.id = kid or secrets.token_hex(4)
         self.until = 0.0   # cooldown end (unix time)
         self.dead = False
         self.fails = 0     # consecutive 429s, for backoff
@@ -45,10 +57,76 @@ class Router:
         self.keys, self.rr = {}, {}
         self._last_warn = 0.0
         self.bus = NullBus()  # set by main when the web UI is on
+        self.store = cfg.get("key_store", "keys.local.json")  # keys added from the web UI live here (git-ignored)
         for name, p in cfg["providers"].items():
             vals = [v.strip() for v in os.getenv(p["keys_env"], "").split(",") if v.strip()]
-            self.keys[name] = [_Key(v, f"{name}#{i + 1}") for i, v in enumerate(vals)]
+            self.keys[name] = [_Key(v, f"{name}#{i + 1}", name) for i, v in enumerate(vals)]
             self.rr[name] = 0
+        self._load_store()
+
+    # ---------- keys added by hand (per department) ----------
+    def _load_store(self):
+        try:
+            with open(self.store, encoding="utf-8") as f:
+                items = json.load(f)
+        except (OSError, ValueError):
+            return
+        for it in items if isinstance(items, list) else []:
+            try:
+                prov, val = it["provider"], it["key"]
+                if prov in self.keys and it.get("role") in self.cfg["roles"] and KEY_RE.match(val):
+                    self.keys[prov].append(_Key(val, str(it.get("name", ""))[:40] or f"{prov} key", prov,
+                                                it["role"], "ui", str(it.get("id") or "")[:16] or None))
+            except (KeyError, TypeError):
+                continue
+
+    def _save_store(self):
+        items = [{"id": k.id, "provider": k.provider, "name": k.label, "role": k.role, "key": k.value}
+                 for ks in self.keys.values() for k in ks if k.source == "ui"]
+        tmp = self.store + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(items, f, indent=1)
+        os.replace(tmp, self.store)
+
+    def add_key(self, provider, value, name, role):
+        """Returns (ok, message). The message never contains the key."""
+        value, name = str(value).strip(), re.sub(r"[\x00-\x1f<>]", "", str(name)).strip()[:40]
+        if provider not in self.keys:
+            return False, "Unknown provider."
+        if role not in self.cfg["roles"]:
+            return False, "Unknown department role."
+        if not name:
+            return False, "Give the key a name."
+        if not KEY_RE.match(value):
+            return False, "That does not look like an API key (8+ letters, digits or - _ . only, no spaces)."
+        if any(k.value == value for k in self.keys[provider]):
+            return False, "This key is already added."
+        self.keys[provider].append(_Key(value, name, provider, role, "ui"))
+        try:
+            self._save_store()
+        except OSError:
+            return True, "Added for this session, but it could not be saved to disk."
+        return True, "Added."
+
+    def remove_key(self, kid):
+        for ks in self.keys.values():
+            for k in ks:
+                if k.id == kid and k.source == "ui":
+                    ks.remove(k)
+                    try:
+                        self._save_store()
+                    except OSError:
+                        pass
+                    return True
+        return False
+
+    def list_keys(self):
+        now = time.time()
+        return [{"id": k.id, "provider": k.provider, "name": k.label, "role": k.role, "masked": mask(k.value),
+                 "state": "dead" if k.dead else "cooling" if k.until > now else "live",
+                 "removable": k.source == "ui", "calls": k.calls}
+                for ks in self.keys.values() for k in ks]
 
     # ---------- public ----------
     async def complete(self, role, messages, temperature=0.3):
@@ -57,7 +135,7 @@ class Router:
         while True:
             for spec in specs:
                 prov, model = spec.split("/", 1)
-                for k in self._available(prov):
+                for k in self._available(prov, role):
                     try:
                         async with self.sem:
                             return await self._call(prov, k, model, messages, temperature)
@@ -65,7 +143,7 @@ class Router:
                         break
                     except _Retry:
                         continue
-            wait = self._soonest_free(specs)
+            wait = self._soonest_free(specs, role)
             if wait is None:
                 raise AllExhausted(f"role '{role}': no live keys at all (check .env / dead keys)")
             if time.time() + wait > deadline:
@@ -93,20 +171,26 @@ class Router:
         return "\n".join(lines) or "no providers"
 
     # ---------- internals ----------
-    def _available(self, prov):
+    def _available(self, prov, role=None):
+        """Keys owned by this department first, then the shared pool; round-robin inside each group."""
         ks = self.keys.get(prov, [])
         if not ks:
             return []
-        start = self.rr[prov] % len(ks)
+        n = self.rr[prov]
         self.rr[prov] += 1  # round-robin so load spreads over all accounts
         now = time.time()
-        return [k for k in ks[start:] + ks[:start] if not k.dead and k.until <= now]
+        out = []
+        for group in ([k for k in ks if k.role == role and role], [k for k in ks if k.role is None]):
+            if group:
+                start = n % len(group)
+                out += [k for k in group[start:] + group[:start] if not k.dead and k.until <= now]
+        return out
 
-    def _soonest_free(self, specs):
+    def _soonest_free(self, specs, role=None):
         now, best = time.time(), None
         for spec in specs:
             for k in self.keys.get(spec.split("/", 1)[0], []):
-                if k.dead:
+                if k.dead or k.role not in (None, role):
                     continue
                 w = max(0.0, k.until - now)
                 best = w if best is None else min(best, w)

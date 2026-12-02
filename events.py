@@ -32,7 +32,7 @@ def build_office(cfg):
         title = d.get("title") or ROLE_WORDS.get(key) or key.title()
         n_workers = 0 if d.get("reviewer") else max(1, d.get("max_workers", 1))
         depts.append({
-            "id": key, "title": title, "color": d.get("color") or PALETTE[i % len(PALETTE)],
+            "id": key, "title": title, "role": d.get("role"), "color": d.get("color") or PALETTE[i % len(PALETTE)],
             "reviewer": bool(d.get("reviewer")),
             "lead": {"id": f"{key}-lead", "name": next(names), "role": f"Head of {title}"},
             "workers": [{"id": f"{key}-{w + 1}", "name": next(names), "role": f"{title} Associate"}
@@ -44,8 +44,8 @@ def build_office(cfg):
                       "workers": []})
     return {"name": cfg.get("office_name", "InHumanZ & Co."),
             "you": {"id": "you", "name": "You", "role": "Founder"},
-            "manager": {"id": "manager", "name": next(names), "role": "Manager"},
-            "depts": depts}
+            "manager": {"id": "manager", "name": next(names), "role": "Manager", "keyrole": cfg.get("manager_role", "manager")},
+            "depts": depts, "providers": list(cfg.get("providers", {}))}
 
 
 class Bus:
@@ -109,6 +109,7 @@ class Bus:
             self.asks.pop(ev["id"], None)
         elif t == "keys":
             self.keys = ev["keys"]
+            self.keylist = ev.get("list", [])
             self.stats["searches"] = ev.get("searches", self.stats["searches"])
 
     # ---------- subscribers ----------
@@ -122,5 +123,5 @@ class Bus:
 
     def snapshot(self):
         return {"t": "snapshot", "office": self.office, "agents": self.agents, "tasks": list(self.tasks.values()),
-                "run": self.run, "feed": list(self.feed), "keys": self.keys, "stats": self.stats,
+                "run": self.run, "feed": list(self.feed), "keys": self.keys, "keylist": getattr(self, "keylist", []), "stats": self.stats,
                 "messages": list(self.messages), "asks": [{"id": i, "q": q} for i, q in self.asks.items()]}

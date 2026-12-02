@@ -4,6 +4,7 @@ import aiohttp, yaml
 from channels import Fanout
 from events import Bus
 from manager import Manager
+from router import Router
 from server import start_web
 
 class FakeRouter:
@@ -31,7 +32,10 @@ async def main():
     chan = Fanout(None, bus, {"/status": lambda t: "all good"}, outdir="/tmp/web_out")
     os.makedirs("/tmp/web_out", exist_ok=True)
     mgr = Manager(cfg, FakeRouter(), chan, outdir="/tmp/web_out", db="/tmp/web.db", bus=bus)
-    runner, token = await start_web(bus, chan, cfg, outdir="/tmp/web_out")
+    cfg["key_store"] = "/tmp/web_keys.json"
+    if os.path.exists(cfg["key_store"]): os.remove(cfg["key_store"])
+    router = Router(cfg)
+    runner, token = await start_web(bus, chan, cfg, outdir="/tmp/web_out", router=router)
     base = "http://127.0.0.1:8791"
 
     async def loop():
@@ -47,6 +51,29 @@ async def main():
         assert (await http.post(base + "/api/task", json={"goal": "x"})).status == 403, "task open without token"
         assert (await http.get(base + "/outputs/../config.yaml?k=" + token)).status in (404, 403)
         if html: assert token in html and "__OFFICE_TOKEN__" not in html
+
+        # --- per-department keys: masked everywhere, saved privately, removable
+        SECRET = "AIzaSyDEPARTMENTSECRET123456789xyz"
+        H = {"X-Token": token}
+        bad = await http.post(base + "/api/keys", json={"provider": "gemini", "key": "short", "name": "x", "role": "research"}, headers=H)
+        assert bad.status == 422
+        r = await http.post(base + "/api/keys", json={"provider": "gemini", "key": SECRET, "name": "Aria's key", "role": "research"}, headers=H)
+        body = await r.text(); assert r.status == 200 and SECRET not in body, body
+        dup = await http.post(base + "/api/keys", json={"provider": "gemini", "key": SECRET, "name": "again", "role": "research"}, headers=H)
+        assert dup.status == 422 and SECRET not in await dup.text()
+        lst = router.list_keys(); mine = [k for k in lst if k["name"] == "Aria's key"]
+        assert len(mine) == 1 and mine[0]["masked"] == "AIz***xyz" and mine[0]["role"] == "research" and mine[0]["removable"]
+        assert SECRET not in json.dumps(lst) and SECRET not in json.dumps(bus.snapshot())
+        assert oct(os.stat(cfg["key_store"]).st_mode & 0o777) == "0o600" or os.name == "nt"
+        assert SECRET in open(cfg["key_store"]).read()
+        # a fresh router reads it back; research uses it first, coder never sees it
+        r2 = Router(cfg)
+        assert r2._available("gemini", "research")[0].value == SECRET
+        assert all(k.value != SECRET for k in r2._available("gemini", "coder"))
+        r3 = await http.post(base + "/api/keys", json={"action": "remove", "id": mine[0]["id"]}, headers=H)
+        assert (await r3.json())["ok"] and not [k for k in router.list_keys() if k["name"] == "Aria's key"]
+        assert SECRET not in open(cfg["key_store"]).read()
+        assert (await http.post(base + "/api/keys", json={"provider": "gemini", "key": SECRET, "name": "n", "role": "research"})).status == 403
 
         # --- command through the API
         r = await http.post(base + "/api/task", json={"goal": "/status"}, headers={"X-Token": token})

@@ -64,3 +64,9 @@ A browser view of the team: departments are glass-walled rooms, every agent has 
 - Safety: binds to 127.0.0.1 only, per-start random token, Host-header check against DNS rebinding. Do not change `host` to 0.0.0.0 or add `allowed_hosts` unless you trust the network.
 - `web/index.html` also runs on its own as a demo (open the file, no server needed).
 - Checks: `python check_web.py`.
+
+### Per-department API keys
+In the Office UI every room (and the Front office) has an **Add key** button, and the top bar has **API keys** for all of them. Give a key a name (e.g. "Aria's Gemini key"), pick the provider and the department. That department uses its own keys first and falls back to the shared `.env` pool when they run out.
+- Keys are saved only on your computer in `keys.local.json` (git-ignored, owner-only file permissions).
+- The browser only ever receives the first 3 and last 3 characters (`AIz***xyz`). The full key is never sent back.
+- Keys from `.env` show as "from .env" and can only be removed by editing `.env`.
