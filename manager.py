@@ -130,7 +130,7 @@ class Manager:
                 "pipeline; that is NOT an error in the work, so never fail something for it. "
                 "Reply `PASS` or `FAIL: <specific issues>`.")
             verdict = "PASS" if review.strip().upper().startswith("PASS") else "FAIL"
-            self.bus.agent(lead, "done", verdict)
+            self.bus.agent(lead, "done" if verdict == "PASS" else "error", verdict)
             self.bus.emit("review", verdict=verdict, text=clip(review, 300))
             self.bus.emit("feed", who=lead, text=f"Review {verdict}: {clip(review, 140)}")
             self.bus.emit("handoff", frm=lead, to="manager", label=verdict)

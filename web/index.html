@@ -245,7 +245,7 @@ function buildOffice(o){
   const memo = $("#memo") ? $("#memo").value : "";
   state.office = o;
   state.people = {you:{name:"You", color:"var(--ink-3)"}};
-  state.people[o.manager.id] = {name:o.manager.name, color:"var(--ink)"};
+  state.people[o.manager.id] = {name:o.manager.name, color:"#2a3a4f"};
   o.depts.forEach(d => [d.lead, ...d.workers].forEach(p => state.people[p.id] = {name:p.name, color:d.color, dept:d.id}));
   $("#officeName").textContent = o.name;
   document.title = o.name + " Agent Office";
@@ -264,7 +264,7 @@ function buildOffice(o){
     </div>
     <div class="room plain" style="--c:#15212f">
       <div class="rhead"><span class="door">Front office</span><span class="rmeta" id="frontMeta">Waiting for a memo</span></div>
-      <div class="staff">${deskHTML(o.manager, "var(--ink)", true)}</div>
+      <div class="staff">${deskHTML(o.manager, "#2a3a4f", true)}</div>
     </div>`;
 
   $("#rooms").innerHTML = o.depts.map(d => `
