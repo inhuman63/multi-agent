@@ -90,3 +90,10 @@ Limits: it only writes inside the chosen folder (never `.git`, `.env` or outside
 
 ### Editing agents
 Click any desk in the office UI to rename that agent or change its job title. The **Edit** button on a room changes the department name and, for the configured departments, the instructions every agent in that room is given. Saved in `office.local.json` (git-ignored).
+
+### Your own providers and model priority (DeepSeek, GLM, Kimi, local Ollama, ...)
+Open a room's **Models** button (or **API keys** in the top bar) in the office UI:
+- **Add any provider** that speaks the OpenAI format (`/chat/completions`) or the Claude format (`/v1/messages`): give it a name, the base URL, which format it uses, a model id and your API key.
+- **Priority**: every department has its own ordered list of models. Add a new model as "Try first" or "Try last", and move models up/down or remove them. A department tries the list from the top and moves on when a model's keys are rate-limited.
+- Keys can belong to one department or to everyone. Providers and the order are saved in `models.local.json`, keys in `keys.local.json` (both git-ignored). The page only ever sees the first 3 and last 3 characters of a key.
+- The base URL must be `https://` (`http://` only for localhost, e.g. Ollama at `http://localhost:11434/v1`). Your prompts and your key go to that address, so only use providers you trust.

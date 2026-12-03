@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import time
+from urllib.parse import urlparse
 
 import httpx
 
@@ -45,6 +46,20 @@ def mask(value):
     return value[:3] + "***" + value[-3:] if len(value) >= 12 else "***"
 
 
+NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{1,23}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9_.:/@+-]{1,120}$")
+
+
+def check_url(url):
+    """https only (http only for a model on this very computer). No credentials / query in the address."""
+    u = urlparse(str(url).strip())
+    if u.scheme not in ("https", "http") or not u.hostname or u.username or u.password or u.query or u.fragment:
+        return None
+    if u.scheme == "http" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return None
+    return str(url).strip().rstrip("/")
+
+
 KEY_RE = re.compile(r"^[A-Za-z0-9_.:/+=-]{8,300}$")
 
 
@@ -70,10 +85,121 @@ class Router:
         self.bus = NullBus()  # set by main when the web UI is on
         self.store = cfg.get("key_store", "keys.local.json")  # keys added from the web UI live here (git-ignored)
         for name, p in cfg["providers"].items():
-            vals = [v.strip() for v in os.getenv(p["keys_env"], "").split(",") if v.strip()]
+            vals = [v.strip() for v in os.getenv(p.get("keys_env") or "", "").split(",") if v.strip()]
             self.keys[name] = [_Key(v, f"{name}#{i + 1}", name) for i, v in enumerate(vals)]
             self.rr[name] = 0
+        self.mstore = cfg.get("models_store", "models.local.json")  # providers + model order you set in the UI (git-ignored)
+        self.custom = set()
+        self._load_models()
         self._load_store()
+
+    # ---------- providers and model priority set from the UI ----------
+    def _load_models(self):
+        try:
+            with open(self.mstore, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return
+        for name, p in (d.get("providers") or {}).items():
+            url = check_url(p.get("base_url", ""))
+            if NAME_RE.match(name) and url and name not in self.cfg["providers"]:
+                self.cfg["providers"][name] = {"base_url": url, "type": "anthropic" if p.get("type") == "anthropic" else "openai"}
+                self.keys[name], self.rr[name] = [], 0
+                self.custom.add(name)
+        for role, specs in (d.get("roles") or {}).items():
+            good = [x for x in specs if self._spec_ok(x)] if isinstance(specs, list) else []
+            if role in self.cfg["roles"] and good:
+                self.cfg["roles"][role] = good
+
+    def _spec_ok(self, spec):
+        prov, _, model = str(spec).partition("/")
+        return prov in self.cfg["providers"] and bool(MODEL_RE.match(model))
+
+    def _save_models(self):
+        d = {"providers": {n: {"base_url": self.cfg["providers"][n]["base_url"], "type": self.cfg["providers"][n].get("type", "openai")}
+                           for n in self.custom},
+             "roles": self.cfg["roles"]}
+        tmp = self.mstore + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+        os.replace(tmp, self.mstore)
+
+    def models_view(self):
+        return {"providers": [{"name": n, "type": p.get("type", "openai"), "base_url": p["base_url"], "custom": n in self.custom,
+                               "keys": len(self.keys.get(n, []))} for n, p in self.cfg["providers"].items()],
+                "roles": {r: list(v) for r, v in self.cfg["roles"].items()}}
+
+    def add_source(self, role, provider=None, model="", key="", key_name="", shared=False, position="first", new=None):
+        """One step for the UI: (create a provider,) (add its key,) (put a model into a department's priority list).
+        Everything is checked before anything changes. -> (ok, message). Messages never contain a key."""
+        key, model = str(key).strip(), str(model).strip()
+        if role not in self.cfg["roles"]:
+            return False, "Unknown department."
+        made = None
+        if new:
+            name, url = str(new.get("name", "")).strip().lower(), check_url(new.get("base_url", ""))
+            if not NAME_RE.match(name) or name in self.cfg["providers"]:
+                return False, "Provider name: 2-24 letters, digits, - or _, starting with a letter, and not used yet."
+            if not url:
+                return False, "The address must start with https:// (http:// only for localhost) and have no password or ?query in it."
+            made, provider = {"base_url": url, "type": "anthropic" if new.get("type") == "anthropic" else "openai"}, name
+        elif provider not in self.cfg["providers"]:
+            return False, "Unknown provider."
+        if model and not MODEL_RE.match(model):
+            return False, "Model id: letters, digits and . _ - : / only."
+        if not model and not key:
+            return False, "Give a model id, an API key, or both."
+        if key and not KEY_RE.match(key):
+            return False, "That does not look like an API key (8+ letters, digits or - _ . only, no spaces)."
+        if key and any(k.value == key for k in self.keys.get(provider, [])):
+            return False, "This key is already added."
+        if made and not key:
+            return False, "A new provider needs its API key."
+        if made:
+            self.cfg["providers"][provider] = made
+            self.keys[provider], self.rr[provider] = [], 0
+            self.custom.add(provider)
+        if key:
+            name = re.sub(r"[\x00-\x1f<>]", "", str(key_name)).strip()[:40] or f"{provider} key"
+            self.keys[provider].append(_Key(key, name, provider, None if shared else role, "ui"))
+        if model:
+            spec = f"{provider}/{model}"
+            lst = [x for x in self.cfg["roles"][role] if x != spec]
+            self.cfg["roles"][role] = [spec] + lst if position != "last" else lst + [spec]
+        try:
+            self._save_models()
+            self._save_store()
+        except OSError:
+            return True, "Added for this session, but it could not be saved to disk."
+        return True, "Added."
+
+    def set_order(self, role, specs):
+        if role not in self.cfg["roles"] or not isinstance(specs, list) or not 1 <= len(specs) <= 12 or not all(self._spec_ok(x) for x in specs):
+            return False, "That order is not valid (at least one model, known providers only)."
+        self.cfg["roles"][role] = list(dict.fromkeys(specs))
+        try:
+            self._save_models()
+        except OSError:
+            pass
+        return True, "Saved."
+
+    def remove_provider(self, name):
+        if name not in self.custom:
+            return False, "Only providers you added can be removed."
+        for specs in self.cfg["roles"].values():
+            if all(x.partition("/")[0] == name for x in specs):
+                return False, "A department has no other model than this one. Put another model there first."
+        self.custom.discard(name)
+        self.cfg["providers"].pop(name, None)
+        self.keys.pop(name, None)
+        for r, specs in self.cfg["roles"].items():
+            self.cfg["roles"][r] = [x for x in specs if x.partition("/")[0] != name]
+        try:
+            self._save_models()
+            self._save_store()
+        except OSError:
+            pass
+        return True, "Removed."
 
     # ---------- keys added by hand (per department) ----------
     def _load_store(self):
@@ -105,7 +231,8 @@ class Router:
         value, name = str(value).strip(), re.sub(r"[\x00-\x1f<>]", "", str(name)).strip()[:40]
         if provider not in self.keys:
             return False, "Unknown provider."
-        if role not in self.cfg["roles"]:
+        role = role or None
+        if role is not None and role not in self.cfg["roles"]:
             return False, "Unknown department role."
         if not name:
             return False, "Give the key a name."
@@ -225,21 +352,31 @@ class Router:
             await self.notify(text)
 
     async def _call(self, prov, k, model, messages, temperature):
-        base = self.cfg["providers"][prov]["base_url"].rstrip("/")
+        pc = self.cfg["providers"][prov]
+        base = pc["base_url"].rstrip("/")
         now = time.time()
+        anth = pc.get("type") == "anthropic"
         try:
-            r = await self.http.post(
-                base + "/chat/completions",
-                headers={"Authorization": f"Bearer {k.value}"},
-                json={"model": model, "messages": messages, "temperature": temperature},
-            )
+            if anth:  # Claude-compatible endpoints (/v1/messages)
+                system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+                body = {"model": model, "max_tokens": int(pc.get("max_tokens", 8192)), "temperature": min(float(temperature), 1.0),
+                        "messages": [m for m in messages if m["role"] != "system"]}
+                if system:
+                    body["system"] = system
+                r = await self.http.post(base + ("/messages" if base.endswith("/v1") else "/v1/messages"),
+                                         headers={"x-api-key": k.value, "Authorization": f"Bearer {k.value}", "anthropic-version": "2023-06-01"}, json=body)
+            else:
+                r = await self.http.post(base + "/chat/completions", headers={"Authorization": f"Bearer {k.value}"},
+                                         json={"model": model, "messages": messages, "temperature": temperature})
         except (httpx.TimeoutException, httpx.TransportError):
             k.until = now + 20
             raise _Retry
         s = r.status_code
         if s == 200:
             try:
-                text = r.json()["choices"][0]["message"]["content"] or ""
+                j = r.json()
+                text = ("".join(b.get("text", "") for b in j["content"] if b.get("type") == "text") if anth
+                        else j["choices"][0]["message"]["content"]) or ""
             except Exception:
                 k.until = now + 20
                 raise _Retry

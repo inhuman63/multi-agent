@@ -34,7 +34,8 @@ async def main():
     chan = Fanout(None, bus, {"/status": lambda t: "all good"}, outdir="/tmp/web_out")
     os.makedirs("/tmp/web_out", exist_ok=True)
     mgr = Manager(cfg, FakeRouter(), chan, outdir="/tmp/web_out", db="/tmp/web.db", bus=bus)
-    cfg["key_store"] = "/tmp/web_keys.json"
+    cfg["key_store"] = "/tmp/web_keys.json"; cfg["models_store"] = "/tmp/web_models.json"
+    if os.path.exists(cfg["models_store"]): os.remove(cfg["models_store"])
     if os.path.exists(cfg["key_store"]): os.remove(cfg["key_store"])
     router = Router(cfg)
     builder = Builder(cfg, FakeRouter(), chan, last_file="/tmp/web_last.json")
@@ -77,6 +78,18 @@ async def main():
         assert (await r3.json())["ok"] and not [k for k in router.list_keys() if k["name"] == "Aria's key"]
         assert SECRET not in open(cfg["key_store"]).read()
         assert (await http.post(base + "/api/keys", json={"provider": "gemini", "key": SECRET, "name": "n", "role": "research"})).status == 403
+
+        # --- providers / models: add a custom provider, priority, never leaks the key
+        PK = "ds-PROVIDERSECRET-1234567890"
+        r = await http.post(base + "/api/models", json={"action": "add", "role": "coder", "new": {"name": "deepseek", "base_url": "https://api.deepseek.example/v1", "type": "openai"},
+                                                        "model": "deepseek-chat", "key": PK, "key_name": "DS", "position": "first"}, headers=H)
+        body = await r.text(); assert r.status == 200 and PK not in body, body
+        assert router.cfg["roles"]["coder"][0] == "deepseek/deepseek-chat" and PK not in json.dumps(bus.snapshot()) and bus.snapshot()["models"]["roles"]["coder"][0] == "deepseek/deepseek-chat"
+        r = await http.post(base + "/api/models", json={"action": "order", "role": "coder", "specs": list(reversed(router.cfg["roles"]["coder"]))}, headers=H)
+        assert r.status == 200 and router.cfg["roles"]["coder"][-1] == "deepseek/deepseek-chat"
+        assert (await http.post(base + "/api/models", json={"action": "add", "role": "coder", "new": {"name": "x1", "base_url": "http://evil.example.com"}, "key": PK, "model": "m"}, headers=H)).status == 422
+        assert (await http.post(base + "/api/models", json={"action": "remove_provider", "name": "deepseek"}, headers=H)).status == 200
+        assert (await http.post(base + "/api/models", json={"action": "order", "role": "coder", "specs": []})).status == 403
 
         # --- editing agents and departments, starting a project
         r = await http.post(base + "/api/edit", json={"kind": "agent", "id": "research-1", "name": "Imran <b>H</b>", "role": "Senior Researcher"}, headers=H)

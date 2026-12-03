@@ -8,3 +8,5 @@ office.local.json
 office.local.json.tmp
 last_project.json
 incoming/
+models.local.json
+models.local.json.tmp

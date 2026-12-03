@@ -179,6 +179,17 @@ dialog.vault::backdrop{background:rgba(10,16,24,.55)}
 .pwait{margin:8px 0 0;padding:7px 10px;border-radius:4px;background:var(--note);color:var(--note-ink);font-size:12.5px}
 .status-pill{font-weight:600}
 
+.vault h3{margin:14px 0 6px;font:700 19px/1 var(--sign)}
+.mlist li{grid-template-columns:22px 1fr auto}
+.mlist .n{font:700 15px/1 var(--sign);color:var(--ink-3);text-align:center}
+.mbtns{display:flex;gap:4px}
+.mbtns button{color:var(--ink-2);padding:2px 8px}
+.mbtns button:disabled{opacity:.35;cursor:default}
+.kform .chk{display:flex;align-items:center;gap:8px;font-weight:500;align-self:end;padding-bottom:8px}
+.kform .chk input{width:auto}
+.provs{margin:10px 0 0}.provs summary{cursor:pointer;color:var(--ink-2);font-size:13px;margin-bottom:6px}
+.klist li.none{display:block;padding:12px;color:var(--ink-3)}
+
 /* ---------- side column ---------- */
 .side{margin:18px 18px 18px 14px;display:grid;gap:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
 .side section{padding:16px 18px;border-top:1px solid var(--line)}
@@ -275,15 +286,30 @@ dialog.vault::backdrop{background:rgba(10,16,24,.55)}
   </aside>
 </main>
 <dialog class="vault" id="vault" aria-labelledby="vaultTitle">
-  <header><h2 id="vaultTitle">API keys</h2><button class="x" type="button" id="vaultX" aria-label="Close">&times;</button></header>
+  <header><h2 id="vaultTitle">Models and keys</h2><button class="x" type="button" id="vaultX" aria-label="Close">&times;</button></header>
   <div class="body">
+    <div id="mSec">
+      <h3>Models, tried from the top</h3>
+      <ul class="klist mlist" id="mlist"></ul>
+    </div>
+    <h3>API keys</h3>
     <ul class="klist" id="klist"></ul>
+    <details class="provs"><summary>Providers</summary><ul class="klist" id="provList"></ul></details>
+    <h3>Add a model or a key</h3>
     <form class="kform" id="kform" autocomplete="off">
-      <label>Name<input id="kName" maxlength="40" required placeholder="Aria's Gemini key"></label>
       <label>Provider<select id="kProv"></select></label>
-      <label class="wide">API key<input id="kKey" type="password" required autocomplete="off" spellcheck="false" placeholder="Paste the key"></label>
-      <label class="wide">Department<select id="kRole"></select></label>
-      <div class="row"><button class="btn" type="submit" id="kAdd" style="margin-left:0">Add key</button><span class="msg" id="kMsg" role="status"></span></div>
+      <label>Department<select id="kRole"></select></label>
+      <div class="kform wide" id="newFields" hidden style="grid-column:1/-1">
+        <label>Provider name<input id="nName" maxlength="24" placeholder="deepseek"></label>
+        <label>Works like<select id="nType"><option value="openai">OpenAI (chat/completions)</option><option value="anthropic">Claude (messages)</option></select></label>
+        <label class="wide">Base URL<input id="nUrl" placeholder="https://api.deepseek.com/v1" spellcheck="false"></label>
+      </div>
+      <label>Model id<input id="kModel" maxlength="120" placeholder="deepseek-chat" spellcheck="false"></label>
+      <label>Priority<select id="kPos"><option value="first">Try first</option><option value="last">Try last</option></select></label>
+      <label class="wide">API key<input id="kKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key (leave empty if this provider already has one)"></label>
+      <label>Key name<input id="kName" maxlength="40" placeholder="My DeepSeek key"></label>
+      <label class="chk"><input type="checkbox" id="kShared"> Every department may use this key</label>
+      <div class="row"><button class="btn" type="submit" id="kAdd" style="margin-left:0">Add</button><span class="msg" id="kMsg" role="status"></span></div>
     </form>
     <p class="fine" id="kFine"></p>
   </div>
@@ -310,7 +336,7 @@ const LIVE = TOKEN !== "__OFFICE_" + "TOKEN__";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const state = {project:null, keylist:[], office:null, agents:{}, tasks:{}, run:null, feed:[], people:{}, runStart:0, mode:"connecting"};
+const state = {models:null, project:null, keylist:[], office:null, agents:{}, tasks:{}, run:null, feed:[], people:{}, runStart:0, mode:"connecting"};
 
 /* ================= building the floor ================= */
 function initials(n){return n.slice(0,2).toUpperCase()}
@@ -528,7 +554,7 @@ function apply(ev){
       state.run = ev.run; state.tasks = {}; (ev.tasks || []).forEach(t => state.tasks[t.run + ":" + t.id] = t);
       state.feed = []; (ev.feed || []).slice().reverse().forEach(f => state.feed.push(f)); renderFeed();
       Object.entries(ev.agents || {}).forEach(([id, a]) => setAgent(id, a.status, a.say));
-      showKeys(ev.keys); state.keylist = ev.keylist || []; state.project = ev.project || null; renderTasks(); renderRooms(); renderKeyUI(); renderProject();
+      showKeys(ev.keys); state.keylist = ev.keylist || []; state.project = ev.project || null; state.models = ev.models || null; renderTasks(); renderRooms(); renderKeyUI(); renderProject();
       (ev.asks || []).forEach(a => addAsk(a.id, a.q));
       const last = (ev.messages || []).filter(m => !PROGRESS_MSG.test(m.text)).pop();
       if (last) showDeliverable(last.text);
@@ -558,6 +584,7 @@ function apply(ev){
     case "file": pendingFile = ev.url; if (!$("#deliver").hidden) showDeliverable($("#deliverText").textContent, ev.url); break;
     case "ask": addAsk(ev.id, ev.q); break;
     case "answered": { const el = $(`[data-ask="${ev.id}"]`); if (el) el.remove(); break; }
+    case "models": state.models = ev.models; renderKeyUI(); break;
     case "keys": showKeys(ev.keys); if (ev.list) state.keylist = ev.list; renderKeyUI(); break;
     case "project": state.project = ev.project; renderProject(); renderRooms();
       break;
@@ -566,7 +593,7 @@ function apply(ev){
   }
 }
 
-/* ================= API key vault (keys never come back to the page, only first 3 + last 3) ================= */
+/* ================= models, providers and keys (the key itself never comes back, only first 3 + last 3) ================= */
 function roleTitle(role){
   if (!state.office) return role;
   if (role === (state.office.manager.keyrole || "manager")) return "Front office";
@@ -577,53 +604,87 @@ function roleList(){
   const add = r => { if (r && !seen.has(r)){ seen.add(r); out.push(r); } };
   add(o.manager.keyrole || "manager"); o.depts.forEach(d => add(d.role)); return out;
 }
-let vaultRole = null;
+let vaultRole = null, confirmProv = null;
+const specLabel = sp => { const i = sp.indexOf("/"); return i < 0 ? sp : sp.slice(0, i) + " / " + sp.slice(i + 1); };
 function renderKeyUI(){
   document.querySelectorAll("[data-keys]").forEach(b => {
-    const n = state.keylist.filter(k => k.role === b.dataset.keys).length;
-    b.textContent = n ? `Keys: ${n}` : "Add key";
-    b.title = n ? `${n} key${n > 1 ? "s" : ""} for this department. Click to manage.` : "Give this department its own API key";
+    const n = ((state.models && state.models.roles[b.dataset.keys]) || []).length;
+    b.textContent = n ? `Models: ${n}` : "Models";
+    b.title = "Choose which models and API keys this department uses, and in which order";
   });
   if ($("#vault").open) renderVault();
 }
 function renderVault(){
-  $("#vaultTitle").textContent = vaultRole ? `API keys: ${roleTitle(vaultRole)}` : "API keys";
+  const m = state.models || {providers:[], roles:{}};
+  $("#vaultTitle").textContent = vaultRole ? `Models and keys: ${roleTitle(vaultRole)}` : "Providers and keys";
+  const specs = vaultRole ? (m.roles[vaultRole] || []) : [];
+  $("#mSec").hidden = !vaultRole;
+  $("#mlist").innerHTML = specs.map((sp, i) => {
+    const prov = sp.split("/")[0], ks = state.keylist.filter(k => k.provider === prov && (k.role === null || k.role === vaultRole));
+    const live = ks.filter(k => k.state === "live").length;
+    return `<li><span class="n">${i + 1}</span><div><b>${esc(specLabel(sp))}</b><small>${ks.length ? live + " of " + ks.length + " keys usable" : "no key for this department yet"}</small></div>
+      <span class="mbtns"><button type="button" data-mv="${i}" data-d="-1" ${i === 0 ? "disabled" : ""} aria-label="Move up">↑</button><button type="button" data-mv="${i}" data-d="1" ${i === specs.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button><button type="button" data-mv="${i}" data-d="x" aria-label="Remove from this department">✕</button></span></li>`;
+  }).join("") || '<li class="none">No models yet.</li>';
   const list = state.keylist.filter(k => !vaultRole || k.role === vaultRole || k.role === null);
   $("#klist").innerHTML = list.length ? list.map(k => `<li class="${k.state}"><i class="dot"></i>
     <div><b>${esc(k.name)}</b><code>${esc(k.masked)}</code> <small>${esc(k.provider)}, ${k.role ? esc(roleTitle(k.role)) : "shared by everyone"}, ${k.state}</small></div>
     ${k.removable ? `<button type="button" data-rm="${esc(k.id)}">Remove</button>` : `<small>from .env</small>`}</li>`).join("")
-    : '<li><span class="none">No keys here yet. Add one below.</span></li>';
-  $("#kProv").innerHTML = (state.office.providers || []).map(p => `<option>${esc(p)}</option>`).join("");
-  const cur = $("#kRole").value;
+    : '<li class="none">No keys here yet. Add one below.</li>';
+  $("#provList").innerHTML = m.providers.map(p => `<li><i class="dot"></i><div><b>${esc(p.name)}</b> <small>${p.type === "anthropic" ? "Claude-compatible" : "OpenAI-compatible"}, ${p.keys} key${p.keys === 1 ? "" : "s"}</small><br><code>${esc(p.base_url)}</code></div>
+    ${p.custom ? `<button type="button" data-rmprov="${esc(p.name)}">${confirmProv === p.name ? "Sure?" : "Remove"}</button>` : `<small>built in</small>`}</li>`).join("");
+  const cp = $("#kProv").value, cr = $("#kRole").value;
+  $("#kProv").innerHTML = m.providers.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("") + '<option value="__new">New provider...</option>';
+  if (cp) $("#kProv").value = cp;
   $("#kRole").innerHTML = roleList().map(r => `<option value="${esc(r)}">${esc(roleTitle(r))}</option>`).join("");
-  $("#kRole").value = vaultRole || cur || $("#kRole").options[0].value;
-  $("#kFine").textContent = LIVE ? "Keys are saved only on this computer, in keys.local.json next to main.py. This page only ever receives the first 3 and last 3 characters."
-                                 : "Demo mode: keys you add here are not sent or saved anywhere.";
+  $("#kRole").value = vaultRole || cr || $("#kRole").options[0].value;
+  $("#kRole").disabled = !!vaultRole;
+  $("#newFields").hidden = $("#kProv").value !== "__new";
+  $("#kFine").textContent = LIVE ? "Keys are saved only on this computer (keys.local.json), models and providers in models.local.json. This page only ever receives the first 3 and last 3 characters of a key. A provider's address gets your prompts and your key, so use only addresses you trust."
+                                 : "Demo mode: nothing you add here is sent or saved anywhere.";
 }
 function openVault(role){
-  vaultRole = role; $("#kMsg").textContent = ""; $("#kMsg").className = "msg"; renderVault();
+  vaultRole = role; confirmProv = null; $("#kMsg").textContent = ""; $("#kMsg").className = "msg"; renderVault();
   if (!$("#vault").open) $("#vault").showModal();
-  $("#kName").focus();
 }
 async function keyCall(body){
   if (!LIVE) return demo.keys(body);
   const r = await fetch("/api/keys", {method:"POST", headers:{"X-Token":TOKEN, "Content-Type":"application/json"}, body:JSON.stringify(body)});
   return r.json().catch(() => ({ok:false, message:"The office server refused that."}));
 }
+async function modelCall(body){
+  if (!LIVE) return demo.models(body);
+  const r = await fetch("/api/models", {method:"POST", headers:{"X-Token":TOKEN, "Content-Type":"application/json"}, body:JSON.stringify(body)});
+  return r.json().catch(() => ({ok:false, message:"The office server refused that."}));
+}
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-keys]"); if (b) openVault(b.dataset.keys);
   const rm = e.target.closest("[data-rm]"); if (rm) keyCall({action:"remove", id:rm.dataset.rm}).then(j => { if (!j.ok) toast(j.message, true); });
+  const mv = e.target.closest("[data-mv]");
+  if (mv && vaultRole){
+    const specs = [...state.models.roles[vaultRole]], i = +mv.dataset.mv;
+    if (mv.dataset.d === "x") specs.splice(i, 1); else { const j = i + +mv.dataset.d; [specs[i], specs[j]] = [specs[j], specs[i]]; }
+    modelCall({action:"order", role:vaultRole, specs}).then(j => { if (!j.ok) toast(j.message, true); });
+  }
+  const rp = e.target.closest("[data-rmprov]");
+  if (rp){
+    if (confirmProv !== rp.dataset.rmprov){ confirmProv = rp.dataset.rmprov; renderVault(); return; }
+    confirmProv = null; modelCall({action:"remove_provider", name:rp.dataset.rmprov}).then(j => { toast(j.message, !j.ok); renderVault(); });
+  }
 });
 $("#allKeys").addEventListener("click", () => openVault(null));
 $("#vaultX").addEventListener("click", () => $("#vault").close());
 $("#vault").addEventListener("click", e => { if (e.target === $("#vault")) $("#vault").close(); });
+$("#kProv").addEventListener("change", () => { $("#newFields").hidden = $("#kProv").value !== "__new"; });
 $("#kform").addEventListener("submit", async e => {
   e.preventDefault();
-  const msg = $("#kMsg"), btn = $("#kAdd"); btn.disabled = true; msg.className = "msg"; msg.textContent = "Adding...";
-  const j = await keyCall({provider:$("#kProv").value, role:$("#kRole").value, name:$("#kName").value, key:$("#kKey").value});
-  btn.disabled = false; msg.textContent = j.message || (j.ok ? "Added." : "Could not add the key.");
+  const msg = $("#kMsg"), btn = $("#kAdd"), prov = $("#kProv").value; btn.disabled = true; msg.className = "msg"; msg.textContent = "Adding...";
+  const body = {action:"add", role:$("#kRole").value, model:$("#kModel").value.trim(), key:$("#kKey").value, key_name:$("#kName").value,
+                shared:$("#kShared").checked, position:$("#kPos").value};
+  if (prov === "__new") body.new = {name:$("#nName").value, base_url:$("#nUrl").value, type:$("#nType").value}; else body.provider = prov;
+  const j = await modelCall(body);
+  btn.disabled = false; msg.textContent = j.message || (j.ok ? "Added." : "Could not add that.");
   msg.className = "msg" + (j.ok ? "" : " err");
-  if (j.ok){ $("#kKey").value = ""; $("#kName").value = ""; }
+  if (j.ok){ ["kKey", "kName", "kModel", "nName", "nUrl"].forEach(id => { $("#" + id).value = ""; }); $("#kProv").value = prov === "__new" ? $("#kProv").options[$("#kProv").options.length - 2].value : prov; renderVault(); }
 });
 
 /* ================= editing agents / departments, starting a project ================= */
@@ -840,6 +901,31 @@ const demo = (() => {
     apply({t:"office", ts:Date.now() / 1000, office:o});
     return {ok:true, message:"Saved (demo only, not kept)."};
   }
+  function models(b){
+    const M = state.models;
+    if (b.action === "order"){ if (!b.specs.length) return {ok:false, message:"At least one model is needed."}; M.roles[b.role] = b.specs; }
+    else if (b.action === "remove_provider"){
+      M.providers = M.providers.filter(p => p.name !== b.name); Object.keys(M.roles).forEach(r => { M.roles[r] = M.roles[r].filter(x => x.split("/")[0] !== b.name); });
+      state.keylist = state.keylist.filter(k => k.provider !== b.name);
+    } else {
+      let prov = b.provider;
+      if (b.new){
+        const n = (b.new.name || "").trim().toLowerCase(), u = (b.new.base_url || "").trim();
+        if (!/^[a-z][a-z0-9_-]{1,23}$/.test(n) || M.providers.some(p => p.name === n)) return {ok:false, message:"Provider name: 2-24 letters, digits, - or _, starting with a letter, and not used yet."};
+        if (!/^https:\/\/[^\s?#@]+$/.test(u) && !/^http:\/\/(localhost|127\.0\.0\.1)[^\s?#@]*$/.test(u)) return {ok:false, message:"The address must start with https:// (http:// only for localhost)."};
+        if (!b.key) return {ok:false, message:"A new provider needs its API key."};
+        M.providers.push({name:n, type:b.new.type, base_url:u, custom:true, keys:0}); prov = n;
+      }
+      if (b.key){
+        if (!/^[A-Za-z0-9_.:\/+=-]{8,300}$/.test(b.key)) return {ok:false, message:"That does not look like an API key (8+ letters, digits or - _ . only, no spaces)."};
+        state.keylist = [...state.keylist, {id:"k" + Math.random().toString(36).slice(2, 8), provider:prov, name:(b.key_name || prov + " key").slice(0, 40), role:b.shared ? null : b.role, masked:mask(b.key), state:"live", removable:true, calls:0}];
+        M.providers.find(p => p.name === prov).keys++;
+      } else if (!b.model) return {ok:false, message:"Give a model id, an API key, or both."};
+      if (b.model){ const sp = prov + "/" + b.model, l = (M.roles[b.role] || []).filter(x => x !== sp); M.roles[b.role] = b.position === "last" ? [...l, sp] : [sp, ...l]; }
+    }
+    apply({t:"models", ts:Date.now() / 1000, models:M}); renderKeyUI();
+    return {ok:true, message:"Done (demo only, not saved)."};
+  }
   let busyB = false;
   async function build(folder){
     if (busyB) return; busyB = true;
@@ -884,13 +970,13 @@ const demo = (() => {
     if (ok) renderKeyUI();
     return {ok, message};
   }
-  return {run:job, answer, keys, edit, build, get busy(){ return busy; }};
+  return {run:job, answer, keys, models, edit, build, get busy(){ return busy; }};
 })();
 
 function startDemo(){
   state.mode = "demo"; setConn("demo", "Demo");
   banner("Demo mode: this page is not connected to your agents, so the team is acting out a sample job. Send your own memo to watch it again. Run main.py with web.enabled to see your real office.");
-  apply({t:"snapshot", office:DEMO_OFFICE, agents:{}, tasks:[], run:null, feed:[], keys:{llm:{gemini:{live:3, cooling:0, dead:0, calls:0}, groq:{live:3, cooling:0, dead:0, calls:0}, openrouter:{live:2, cooling:0, dead:0, calls:0}}, search:{live:2, cooling:0, dead:0, calls:0}}, messages:[], asks:[], keylist:[{id:"e1", provider:"gemini", name:"gemini#1", role:null, masked:"AIz***9fQ", state:"live", removable:false, calls:0}]});
+  apply({t:"snapshot", office:DEMO_OFFICE, agents:{}, tasks:[], run:null, feed:[], keys:{llm:{gemini:{live:3, cooling:0, dead:0, calls:0}, groq:{live:3, cooling:0, dead:0, calls:0}, openrouter:{live:2, cooling:0, dead:0, calls:0}}, search:{live:2, cooling:0, dead:0, calls:0}}, messages:[], asks:[], models:{providers:[{name:"gemini", type:"openai", base_url:"https://generativelanguage.googleapis.com/v1beta/openai", custom:false, keys:3}, {name:"groq", type:"openai", base_url:"https://api.groq.com/openai/v1", custom:false, keys:3}, {name:"openrouter", type:"openai", base_url:"https://openrouter.ai/api/v1", custom:false, keys:2}], roles:{manager:["gemini/gemini-2.5-flash", "groq/llama-3.3-70b-versatile"], research:["gemini/gemini-2.5-flash", "groq/llama-3.3-70b-versatile", "openrouter/deepseek/deepseek-chat-v3.1:free"], coder:["openrouter/deepseek/deepseek-chat-v3.1:free", "gemini/gemini-2.5-flash"], writer:["groq/llama-3.3-70b-versatile", "gemini/gemini-2.5-flash"], reviewer:["groq/llama-3.3-70b-versatile", "gemini/gemini-2.5-flash"]}}, keylist:[{id:"e1", provider:"gemini", name:"gemini#1", role:null, masked:"AIz***9fQ", state:"live", removable:false, calls:0}]});
   setTimeout(() => demo.run("Ekta Telegram weather bot banao. Age free weather API gulo compare koro, tarpor best ta diye code likho. Bangladesh er city support lagbe."), 1400);
 }
 

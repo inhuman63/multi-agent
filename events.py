@@ -185,6 +185,8 @@ class Bus:
             self.office = ev["office"]
         elif t == "project":
             self.project = ev["project"]
+        elif t == "models":
+            self.models = ev["models"]
         elif t == "keys":
             self.keys = ev["keys"]
             self.keylist = ev.get("list", [])
@@ -201,5 +203,5 @@ class Bus:
 
     def snapshot(self):
         return {"t": "snapshot", "office": self.office, "agents": self.agents, "tasks": list(self.tasks.values()),
-                "run": self.run, "feed": list(self.feed), "keys": self.keys, "keylist": getattr(self, "keylist", []), "project": self.project, "stats": self.stats,
+                "run": self.run, "feed": list(self.feed), "keys": self.keys, "keylist": getattr(self, "keylist", []), "project": self.project, "models": getattr(self, "models", None), "stats": self.stats,
                 "messages": list(self.messages), "asks": [{"id": i, "q": q} for i, q in self.asks.items()]}
