@@ -345,8 +345,9 @@ function buildOffice(o){
         <form class="memo proj" id="projForm">
           <label for="pFolder">Build a whole project</label>
           <input id="pFolder" placeholder="Folder, e.g. D:\\hackathon\\myproject" autocomplete="off" spellcheck="false">
-          <details><summary>Paste the spec here instead (optional)</summary><textarea id="pSpec" placeholder="Paste your .md here. Leave empty when the folder already has .md files."></textarea></details>
-          <div class="row"><small>Reads the .md files in that folder</small><button class="btn" type="submit" id="pBtn">Start building</button></div>
+          <label for="pSpec" style="font:600 12px/1 var(--body);color:var(--ink-2);margin:2px 0 4px">What should it build?</label>
+          <textarea id="pSpec" rows="3" placeholder="Describe it in a few lines and the team writes SPEC.md for you. Leave empty if the folder already has .md files." style="display:block;width:100%;min-height:70px;resize:vertical;border:1px solid var(--line);border-radius:3px;padding:8px 9px;background:var(--page)"></textarea>
+          <div class="row"><small>An empty folder is fine</small><button class="btn" type="submit" id="pBtn">Start building</button></div>
         </form>
       </div>
     </div>

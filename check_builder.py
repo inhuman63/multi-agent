@@ -21,6 +21,7 @@ class FakeRouter:
             self.limit_left -= 1; raise LimitsHit("limits", 0.05)
         self.calls += 1
         sysm, user = msgs[0]["content"], msgs[-1]["content"]
+        if "product manager and tech lead" in sysm: return "```markdown\n## Goal\nWeather bot.\n```"
         if "software architect" in sysm: return "```json\n" + json.dumps(PLAN) + "\n```"
         files = msgs[1]["content"].split("Write exactly these files: ")[1].split("\n")[0].split(", ") if "Write exactly these files" in msgs[1]["content"] else []
         if "SYNTAX CHECK FAILED" in user:
@@ -85,6 +86,19 @@ async def main():
     chan.sent.clear(); b3 = Builder(cfg, Dead(), chan, incoming=str(tmp / "inc"), last_file=str(tmp / "last.json"))
     b3.start(str(root)); await asyncio.wait_for(b3.task, 10)
     assert "reject" in chan.sent[-1] and "/go" in chan.sent[-1], chan.sent[-1]
+
+    # 3b) empty folder + a short idea -> the team writes SPEC.md itself, then builds
+    shutil.rmtree(root); root.mkdir()
+    chan.sent.clear(); b4 = Builder(cfg, FakeRouter(), chan, incoming=str(tmp / "inc"), last_file=str(tmp / "last.json"))
+    assert "Build shuru" in b4.start(str(root), "", "telegram weather bot banao"); await asyncio.wait_for(b4.task, 30)
+    spec = (root / "spec" / "SPEC.md").read_text()
+    assert "weather bot banao" in spec and "## Goal" in spec and "```" not in spec, spec
+    assert json.load(open(root / STATE))["status"] == "done"
+    # same idea given on Telegram right after the folder
+    shutil.rmtree(root); root.mkdir()
+    b4b = Builder(cfg, FakeRouter(), chan, incoming=str(tmp / "inc"), last_file=str(tmp / "last.json"))
+    assert "Build shuru" in b4b.cmd_build(f"/build {root} weather app in python"); await asyncio.wait_for(b4b.task, 30)
+    assert "weather app in python" in (root / "spec" / "SPEC.md").read_text()
 
     # 4) refuses dangerous folders
     for bad in ("/", str(Path.home()), "/etc/x"):

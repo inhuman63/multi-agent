@@ -44,6 +44,11 @@ Talk ONLY in commands. Each command starts with @@ at the beginning of a line:
 Write ALL assigned files in your FIRST reply (several @@write blocks), then @@done. Never put real secrets in files (use .env.example
 with placeholders). PROGRESS.md and .agent_state.json belong to the project manager: never write them."""
 
+SPEC_SYSTEM = """You are a product manager and tech lead. The owner gave you a short idea for a project. Turn it into a clear project spec in Markdown that a
+small team of developers can build from, in one folder. Include: goal, features (must-have first), tech stack (pick simple, free, well known tools when the
+owner did not say; avoid paid services and anything that needs a credit card), the file and folder layout, how configuration and secrets are handled
+(environment variables, never hard-coded), how to run it, and what is out of scope. Be concrete and short (under 700 words). Reply with the Markdown only."""
+
 PLAN_SYSTEM = """You are a software architect and project manager. Read the project spec and plan how a small team will build it in one folder.
 Reply with ONE JSON object and nothing else:
 {"summary": "2-3 sentences: what is being built and the tech used",
@@ -141,8 +146,8 @@ class Builder:
         rest = parts[1].strip() if len(parts) > 1 else ""
         if not rest:
             return ("Use: /build <folder> [spec.md]\nJemon: /build D:\\hackathon\\myproject\n"
-                    "Folder er bhitor .md spec file rakho (ba Telegram e file pathao), ami folder structure banabo, "
-                    "ekta ekta file likhbo, PROGRESS.md e track rakhbo. Space thakle folder ta \"quote\" e dao.")
+                    "Folder khali hole porer likha ta project er idea hishebe nibo: /build D:\\proj weather bot banao. Na hole folder er .md spec file pore. "
+                    "Space thakle folder ta \"quote\" e dao.")
         if os.path.isdir(os.path.expanduser(rest.strip("\"'"))):
             folder, spec = rest, ""
         elif rest[0] in "\"'":
@@ -334,27 +339,49 @@ class Builder:
         self.all_desks("idle")
         self.desk("build-lead", "thinking", "Reading the spec")
         sd = root / "spec"
-        if spec_text.strip():
-            sd.mkdir(exist_ok=True)
-            (sd / "SPEC.md").write_text(spec_text.strip() + "\n", encoding="utf-8")
+        idea = spec_text.strip()
+        if spec_name:  # a spec file path, or (on Telegram) the idea written right after the folder
+            sp = Path(os.path.expanduser(spec_name))
+            if not sp.is_absolute() and (root / spec_name).is_file():
+                sp = root / spec_name
+            if sp.is_file():
+                if sp.parent != root and sp.parent != sd:
+                    sd.mkdir(exist_ok=True)
+                    (sd / sp.name).write_text(sp.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+            else:
+                idea = (idea + "\n" + spec_name).strip()
         if os.path.isdir(self.incoming):  # files you sent the bot on Telegram
             for f in sorted(Path(self.incoming).iterdir()):
                 if f.is_file() and f.suffix.lower() in SPEC_EXT:
                     sd.mkdir(exist_ok=True)
                     os.replace(f, sd / f.name)
-        if spec_name and (root / spec_name).is_file() is False and os.path.isfile(os.path.expanduser(spec_name)):
-            sd.mkdir(exist_ok=True)
-            (sd / Path(spec_name).name).write_text(Path(os.path.expanduser(spec_name)).read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+        self.spec, names = gather_spec(root)
+        if not self.spec and not idea:
+            idea = (await self.chan.ask("Folder e kono .md spec file nai. Ki banabo ta likho (ek-dui line holeo cholbe), ami nijei SPEC.md "
+                                        "likhe nibo. Ba Telegram e .md file pathao, tarpor ekta reply dao.")).strip()
+            if len(idea) <= 10:
+                gathered, _ = gather_spec(root)
+                if not gathered:
+                    raise ValueError("no project description given, put a .md file in the folder or describe the project, then /build again")
+                idea = ""
+        sd.mkdir(exist_ok=True)
+        if idea and not self.spec:
+            self.desk("build-lead", "working", "Writing SPEC.md")
+            try:
+                md = await self.llm("manager", [{"role": "system", "content": SPEC_SYSTEM}, {"role": "user", "content": idea[:6000]}],
+                                    "build-lead", "Writing SPEC.md from your idea")
+                md = re.sub(r"^```(?:markdown|md)?\s*|\s*```$", "", md.strip())
+            except NoKeys:
+                raise
+            except Exception:
+                md = ""
+            (sd / "SPEC.md").write_text(f"# {root.name}: project spec\n\n> Owner's idea: {idea[:1500]}\n\n{md}\n" if md else idea + "\n", encoding="utf-8")
+            await self.chan.send(f"📝 SPEC.md likhe felechi ({sd / 'SPEC.md'}). Chaile edit koro, ami eta theke plan korchi.")
+        elif idea:
+            (sd / "IDEA.md").write_text(idea + "\n", encoding="utf-8")
         self.spec, names = gather_spec(root)
         if not self.spec:
-            ans = await self.chan.ask("Folder e kono .md spec file paini. Project er description / spec ta ekhane paste koro "
-                                      "(ba Telegram e .md file pathao, tarpor ekta kono reply dao).")
-            sd.mkdir(exist_ok=True)
-            if len(ans.strip()) > 40:
-                (sd / "SPEC.md").write_text(ans.strip() + "\n", encoding="utf-8")
-            self.spec, names = gather_spec(root)
-            if not self.spec:
-                raise ValueError("no spec found; put a .md file in the folder and run /build again")
+            raise ValueError("no spec found; put a .md file in the folder or describe the project, then run /build again")
         max_items = int(self.bc.get("max_items", 40))
         msgs = [{"role": "system", "content": PLAN_SYSTEM.replace("{max_items}", str(max_items))},
                 {"role": "user", "content": f"PROJECT FOLDER NAME: {root.name}\n\nSPEC FILES: {', '.join(names)}\n\n{clip(self.spec, 20000)}"}]

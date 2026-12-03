@@ -146,20 +146,22 @@ class Router:
         deadline = time.time() + (self.cfg.get("max_total_wait", 7200) if max_wait is None else max_wait)
         while True:
             skips = retries = 0
+            why = []
             for spec in specs:
                 prov, model = spec.split("/", 1)
                 for k in self._available(prov, role):
                     try:
                         async with self.sem:
                             return await self._call(prov, k, model, messages, temperature)
-                    except _Skip:
+                    except _Skip as e:
                         skips += 1
+                        why.append(f"{spec} -> {e}")
                         break
                     except _Retry:
                         retries += 1
                         continue
             if skips and not retries:  # every model said 400/404: waiting will never fix a wrong model id
-                raise AllExhausted(f"role '{role}': no model accepted the request (check the model ids in config.yaml)")
+                raise AllExhausted(f"role '{role}': no model accepted the request. " + " | ".join(why[:3]))
             wait = self._soonest_free(specs, role)
             if wait is None:
                 raise NoKeys(f"role '{role}': no live keys at all (check .env / dead keys)")
@@ -266,7 +268,12 @@ class Router:
             if self.notify:
                 asyncio.create_task(self.notify(f"🔑 {k.label} reject hoise ({s}). Key ta thik/valid kina dekho."))
             raise _Retry
-        if s in (400, 404):
-            raise _Skip
+        if s == 400 and ("api key not valid" in body or "api_key_invalid" in body):  # Gemini says 400 for a bad key
+            k.dead = True
+            if self.notify:
+                asyncio.create_task(self.notify(f"🔑 {k.label} reject hoise (400, key valid na). Key ta thik kore daw."))
+            raise _Retry
+        if s in (400, 404, 413):
+            raise _Skip(f"HTTP {s} {body[:140].replace(chr(10), ' ')}")
         k.until = now + 20  # 5xx etc.
         raise _Retry
