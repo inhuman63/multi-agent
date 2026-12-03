@@ -121,7 +121,11 @@ class Workspace:
     def _check_cmd(self, argv):
         if not argv:
             raise ToolError("empty command")
-        exe = os.path.basename(argv[0])
+        exe = os.path.basename(argv[0].replace("\\", "/")).lower()
+        if exe.endswith(".exe"):
+            exe = exe[:-4]
+        if any(c in argv[0] for c in "/\\") and (argv[0].startswith(("/", "~")) or ".." in argv[0] or ":" in argv[0][:3]):
+            raise ToolError("the program path must be inside the project")
         if exe == "git":
             if len(argv) < 2 or argv[1] not in GIT_READONLY:
                 raise ToolError("git is read-only here (status/diff/log/show); the system commits and pushes")

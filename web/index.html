@@ -256,6 +256,7 @@ dialog.vault::backdrop{background:rgba(10,16,24,.55)}
       <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="projMeter"><i id="projFill"></i></div>
       <div class="sub"><span class="status-pill" id="projState"></span><span id="projCount"></span></div>
       <p class="pwait" id="projWait" hidden></p>
+      <p class="sub" id="projVerify" hidden></p>
       <ul class="plist" id="plist"></ul>
     </section>
     <section id="tasksSec">
@@ -407,7 +408,7 @@ function renderRooms(){
   $("#frontMeta") && ($("#frontMeta").textContent = mgr && mgr.say ? mgr.say : "Waiting for a memo");
 }
 
-const PSTATE = {planning:"Planning the folders", building:"Building", waiting_limits:"Paused: free limits used up", stopped:"Stopped", done:"Completed", failed:"Failed"};
+const PSTATE = {planning:"Planning the folders", building:"Building", waiting_limits:"Paused: free limits used up", verifying:"Running the tests", stopped:"Stopped", done:"Completed", failed:"Failed"};
 function studioMeta(pj){
   if (!pj) return {meta:"Waiting for a project folder", pct:0};
   const cur = pj.items.find(i => i.status === "doing");
@@ -424,6 +425,7 @@ function renderProject(){
   $("#projFill").style.width = pct + "%"; $("#projMeter").setAttribute("aria-valuenow", pct);
   $("#projState").textContent = PSTATE[pj.status] || pj.status;
   $("#projCount").textContent = pj.total ? `${pj.done} of ${pj.total} files` : "";
+  const pv = $("#projVerify"); pv.hidden = !pj.verify; pv.textContent = pj.verify ? "Tests: " + pj.verify : "";
   const w = $("#projWait"); w.hidden = !(pj.status === "waiting_limits" && pj.waiting_until);
   if (!w.hidden) w.textContent = `Saved. The team tries again about ${hhmm(pj.waiting_until)} and carries on by itself. Keep this computer on.`;
   const mark = {done:"\u2713", doing:"\u25CF", blocked:"!", todo:"\u25CB"};
@@ -865,9 +867,12 @@ const demo = (() => {
       E("handoff", {frm:D1, to:D2, label:"Check"}); A(D2, "working", "Checking syntax"); await S(800);
       A(D2, "done", "Looks fine"); it.status = "done"; P("building"); A(D1, "done", "Delivered"); E("feed", {who:D1, text:"Wrote " + it.path});
     }
-    A(D2, "working", "Final check of every file"); await S(1000);
-    P("done"); [L, D1, D2].forEach(id => A(id, "done", "Project finished"));
-    E("msg", {text:`\u2705 Task completed: ${name}\n9/9 files written. Folder: ${folder}\n\nThis is a sample build from demo mode.`});
+    P("verifying", {verify:"running (fix round 0)"}); A(D2, "working", "Running npm test"); E("feed", {who:D2, text:"Running npm test"}); await S(1600);
+    A(D2, "error", "1 test failed"); E("feed", {who:D2, text:"npm test failed: tasks.test.js, expected 201 got 200"});
+    P("verifying", {verify:"running (fix round 1)"}); E("handoff", {frm:D2, to:D1, label:"Fix"}); A(D1, "working", "Fixing src/routes/tasks.js"); await S(1900);
+    A(D2, "working", "Running npm test again"); await S(1400); A(D2, "done", "All tests pass"); E("feed", {who:D2, text:"npm test: all tests pass"}); await S(500);
+    P("done", {verify:"PASSED"}); [L, D1, D2].forEach(id => A(id, "done", "Project finished"));
+    E("msg", {text:`\u2705 Task completed: ${name}\n9/9 files written. Folder: ${folder}\n\u{1F9EA} Test: PASSED (npm test, after 1 fix round)\n\nThis is a sample build from demo mode.`});
     busyB = false;
   }
   const mask = v => v.length >= 12 ? v.slice(0, 3) + "***" + v.slice(-3) : "***";

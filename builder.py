@@ -15,7 +15,9 @@ import asyncio
 import datetime as dt
 import json
 import os
+import hashlib
 import re
+import shlex
 import time
 from pathlib import Path
 
@@ -53,15 +55,29 @@ PLAN_SYSTEM = """You are a software architect and project manager. Read the proj
 Reply with ONE JSON object and nothing else:
 {"summary": "2-3 sentences: what is being built and the tech used",
  "dirs": ["src", "src/models", "tests"],
+ "verify": ["python -m unittest discover"],
  "items": [{"id": 1, "files": ["requirements.txt"], "title": "short title", "purpose": "what the file(s) must contain and how they connect to others", "depends_on": []}]}
 Rules: at most {max_items} items; each item writes 1 to 3 closely related files; order items so everything a file depends on comes earlier
 (config and data models before the code that uses them, the main entry point and README last); use the language and frameworks the spec asks for;
 include a README.md, the dependency file, and tests only if they fit the project; relative paths only, forward slashes; never plan PROGRESS.md, .env or secrets
-(a .env.example is fine); every file appears in exactly one item."""
+(a .env.example is fine); every file appears in exactly one item.
+"verify" = 1 to 3 shell-free commands that FINISH BY THEMSELVES and prove the project works: the test suite and/or an import or smoke check. Write real tests in the
+plan for anything testable. Never start a server, a bot or anything that waits for input or needs a real API key. Only python, pytest, pip, node and npm may be used;
+prefer the standard library `python -m unittest discover` (or the project's own test runner) so that no extra install is needed."""
+
+FIX_SYSTEM = """You are the developer who has to fix a project that fails its own checks. You get the failing command, its output and the files involved.
+Find the REAL cause and fix it with @@write (always the whole file). Do not weaken or delete a test just to make it pass, unless the test itself is wrong.
+If the output shows a missing package, fix requirements.txt (or the import), do not invent packages. Same commands as before: @@write ... @@end, @@read, @@ls, @@run, @@done.
+PROGRESS.md and .agent_state.json belong to the project manager: never write them."""
 
 
 class _Stopped(Exception):
     pass
+
+
+def ver_label(v):
+    return {"pending": "not run yet", "running": f"running (fix round {v.get('round', 0)})", "passed": "PASSED",
+            "failed": "FAILED after the fix rounds, needs a human look", "skipped": "skipped: " + (v.get("last") or "no test available")}.get(v["status"], v["status"])
 
 
 def now_s():
@@ -240,7 +256,7 @@ class Builder:
         items = st["items"]
         done = sum(i["status"] == "done" for i in items)
         label = {"planning": "Planning", "building": "Building", "waiting_limits": "Paused: free API limits are used up",
-                 "stopped": "Stopped by you (send /go to continue)", "done": "Completed", "failed": "Failed"}.get(st["status"], st["status"])
+                 "verifying": "Testing it", "stopped": "Stopped by you (send /go to continue)", "done": "Completed", "failed": "Failed"}.get(st["status"], st["status"])
         out = [f"# {st['name']}: progress", "",
                f"_Kept up to date by the agent team. Last update {dt.datetime.now():%Y-%m-%d %H:%M}._", "",
                f"**Status:** {label}  ", f"**Files:** {done} of {len(items)} done"]
@@ -259,6 +275,12 @@ class Builder:
             elif i["status"] == "done" and i.get("note"):
                 line += f"  ({i['note'][:100]})"
             out.append(line)
+        v = st.get("verify")
+        if v:
+            out += ["", "## Verification", "",
+                    f"**Result:** {ver_label(v)}  ", "**Commands:** " + (", ".join(f"`{c}`" for c in v.get("commands", [])) or "none")]
+            if v.get("last") and v["status"] != "passed":
+                out += ["", "Last failure:", "", "```", v["last"][:900], "```"]
         out += ["", "## Log", ""] + [f"- {x}" for x in reversed(st.get("log", []))]
         return "\n".join(out) + "\n"
 
@@ -269,6 +291,7 @@ class Builder:
         self.bus.emit("project", project={
             "name": st["name"], "folder": str(self.root), "status": st["status"], "waiting_until": st.get("waiting_until"),
             "done": sum(i["status"] == "done" for i in st["items"]), "total": len(st["items"]),
+            "verify": ver_label(st["verify"]) if st.get("verify") else None,
             "items": [{"id": i["id"], "path": i["files"][0], "n": len(i["files"]), "status": i["status"]} for i in st["items"]]})
 
     # ================= agents on the office floor =================
@@ -307,7 +330,7 @@ class Builder:
 
     async def run_project(self, root, spec_name, spec_text):
         root.mkdir(parents=True, exist_ok=True)
-        self.ws = Workspace(root, self.bc.get("sandbox_docker_image", ""), protected=(STATE, PROGRESS))
+        self.ws = Workspace(root, self.bc.get("sandbox_docker_image", ""), timeout=int(self.bc.get("command_timeout", 300)), protected=(STATE, PROGRESS))
         self.state = self._load(root)
         json.dump({"path": str(root)}, open(self.last_file, "w", encoding="utf-8"))
         if self.state and self.state["status"] == "done" and not spec_text:
@@ -318,6 +341,8 @@ class Builder:
                 if i["status"] in ("doing", "blocked"):
                     i["status"], i["attempts"] = "todo", 0
             self.state["status"] = "building"
+            if self.state.get("verify", {}).get("status") in ("failed", "running"):
+                self.state["verify"].update(status="pending", round=0)
             self.spec = gather_spec(root)[0]
             self.save("Resumed")
             await self.chan.send(f"▶️ Resume: {self.progress_text()}")
@@ -405,7 +430,8 @@ class Builder:
             except Exception:
                 continue
         self.state = {"version": 1, "name": root.name, "status": "building", "summary": plan["summary"], "dirs": dirs,
-                      "items": plan["items"], "spec_files": names, "started": dt.datetime.now().isoformat(timespec="seconds"), "log": []}
+                      "items": plan["items"], "spec_files": names,
+                      "verify": {"status": "pending", "commands": plan.get("verify", []), "round": 0, "last": "", "deps_ok": None}, "started": dt.datetime.now().isoformat(timespec="seconds"), "log": []}
         self.save(f"Plan ready: {len(plan['items'])} items, {len(dirs)} folders")
         self.desk("build-lead", "working", "Plan ready")
         await self.chan.send(f"📋 Plan ready: {root.name}\n{plan['summary']}\n{sum(len(i['files']) for i in plan['items'])} file, "
@@ -434,7 +460,14 @@ class Builder:
         if not items:
             raise ValueError("no valid file paths")
         dirs = [str(d).strip().replace("\\", "/").strip("/") for d in p.get("dirs", []) if isinstance(d, str)]
-        return {"summary": str(p.get("summary", ""))[:600], "dirs": [d for d in dirs if d], "items": items}
+        verify = []
+        for c in p.get("verify", []) if isinstance(p.get("verify"), list) else []:
+            try:
+                self.ws._check_cmd(shlex.split(str(c)))
+                verify.append(str(c).strip())
+            except Exception:
+                continue
+        return {"summary": str(p.get("summary", ""))[:600], "dirs": [d for d in dirs if d], "items": items, "verify": verify[:3]}
 
     # ---------- the main loop ----------
     async def build_all(self):
@@ -453,6 +486,8 @@ class Builder:
                 marks -= set(hit)
                 await self.chan.send(f"📈 {done}/{total} file done ({pct}%)")
             await asyncio.sleep(float(self.bc.get("between_items_sec", 2)))
+        if self.bc.get("verify", True):
+            await self.verify_project()
         problems = await self.final_check()
         blocked = [i for i in st["items"] if i["status"] == "blocked"]
         done = sum(i["status"] == "done" for i in st["items"])
@@ -461,6 +496,13 @@ class Builder:
         self.save(f"Finished: {done}/{total} done, {len(blocked)} blocked")
         self.all_desks("done", "Project finished")
         msg = f"✅ Task completed: {st['name']}\n{done}/{total} file likha hoyeche. Folder: {self.root}"
+        v = st.get("verify")
+        if v and v["status"] == "passed":
+            msg += "\n🧪 Test: PASSED (" + ", ".join(v["commands"]) + ")"
+        elif v and v["status"] == "failed":
+            msg += f"\n🧪 Test: FAIL hoyeche {v['round']} bar fix korar por-o. Details PROGRESS.md te. Tumi nijei ekbar chalaye dekho.\n" + clip(v.get("last", ""), 300)
+        elif v and v["status"] == "skipped":
+            msg += "\n🧪 Test chalano hoyni: " + (v.get("last") or "")
         if blocked:
             msg += "\n⛔ Atke ache (/go dile abar chesta korbe): " + ", ".join(i["files"][0] for i in blocked[:8])
         if problems:
@@ -470,6 +512,177 @@ class Builder:
             await self.chan.send_file(str(self.root / PROGRESS))
         except Exception:
             pass
+
+    # ================= really running it: install, test, fix, repeat =================
+    def venv_py(self):
+        return ".venv/bin/python" if (os.name != "nt" or self.bc.get("sandbox_docker_image")) else ".venv/Scripts/python.exe"
+
+    def translate(self, cmd):
+        """python / pytest / pip -> the project's own .venv once it exists."""
+        argv = shlex.split(cmd)
+        vp = self.venv_py()
+        if argv and (self.root / vp).is_file():
+            if argv[0] in ("python", "python3"):
+                argv[0] = vp
+            elif argv[0] == "pytest":
+                argv = [vp, "-m", "pytest"] + argv[1:]
+            elif argv[0] in ("pip", "pip3"):
+                argv = [vp, "-m", "pip"] + argv[1:]
+        return shlex.join(argv)
+
+    def packages(self):
+        f = self.root / "requirements.txt"
+        if not f.is_file():
+            return []
+        names = []
+        for ln in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            ln = ln.split("#")[0].strip()
+            if ln and not ln.startswith("-"):
+                names.append(re.split(r"[<>=!~\[; ]", ln)[0])
+        return names
+
+    async def approve_deps(self, names):
+        mode = str(self.bc.get("install_deps", "ask")).lower()
+        if mode == "auto":
+            return True
+        if mode == "off":
+            return False
+        ans = await self.chan.ask("🧪 Test chalate ei package gulo install korte hobe, shudhu project er .venv e (tomar baki Python e kichu hobe na): "
+                                  + ", ".join(names[:25]) + ".\nPackage er nam model likhse, tai nam gulo chine nio, vul/fake nam thakle malware hote pare. "
+                                  "Install korbo? (yes / no)")
+        return ans.strip().lower().startswith(("y", "h"))  # yes / ha / haa
+
+    async def setup_steps(self, v):
+        steps = []
+        names = self.packages()
+        if names:
+            if v.get("deps_ok") is None:
+                v["deps_ok"] = await self.approve_deps(names)
+                self.save("Package install " + ("approved" if v["deps_ok"] else "declined"))
+            if v["deps_ok"]:
+                if not (self.root / self.venv_py()).is_file():
+                    steps.append("python -m venv .venv")
+                h = hashlib.md5((self.root / "requirements.txt").read_bytes()).hexdigest()
+                if v.get("installed") != h:
+                    steps.append((f"{self.venv_py()} -m pip install -r requirements.txt", h))
+        elif (self.root / "package.json").is_file() and v.get("deps_ok") is not False and not (self.root / "node_modules").is_dir():
+            if v.get("deps_ok") is None:
+                v["deps_ok"] = await self.approve_deps(["(npm packages from package.json)"])
+            if v["deps_ok"]:
+                steps.append("npm install --ignore-scripts")
+        return steps
+
+    async def run_checks(self, v):
+        """-> (ok, command, output). Setup first (venv, install), then the test commands."""
+        steps = await self.setup_steps(v)
+        if v.get("deps_ok") is False and (self.packages() or (self.root / "package.json").is_file()):
+            return True, "", "declined"
+        for step in steps + v["commands"]:
+            cmd, tag = (step if isinstance(step, tuple) else (step, None))
+            self.desk("build-2", "working", f"Running {cmd[:34]}")
+            try:
+                code, out = await self.ws.run(cmd if step in steps else self.translate(cmd))
+            except Exception as e:
+                code, out = 1, str(e)
+            if code != 0:
+                return False, cmd, out
+            if tag:
+                v["installed"] = tag
+        return True, "", ""
+
+    async def verify_project(self):
+        st = self.state
+        v = st.setdefault("verify", {"status": "pending", "commands": [], "round": 0, "last": "", "deps_ok": None})
+        if v["status"] in ("passed", "skipped"):
+            return
+        if not v["commands"]:  # the plan named no command: guess one if there are tests
+            has_tests = any(self.root.glob("test*.py")) or any((self.root / "tests").glob("test*.py"))
+            if has_tests:
+                v["commands"] = ["python -m pytest -q" if "pytest" in [n.lower() for n in self.packages()] else "python -m unittest discover"]
+        if not v["commands"]:
+            v.update(status="skipped", last="the plan has no test command and there are no test files")
+            self.save("No automatic test available, skipped")
+            return
+        st["status"], v["status"] = "verifying", "running"
+        self.save("Testing the project")
+        self.desk("build-lead", "working", "Waiting for the test run")
+        rounds = int(self.bc.get("verify_rounds", 3))
+        for rnd in range(rounds + 1):
+            self.check_stop()
+            v["round"] = rnd
+            self.desk("build-2", "working", "Running the tests")
+            ok, cmd, out = await self.run_checks(v)
+            if ok and out == "declined":
+                v.update(status="skipped", last="package install was not approved, so the tests were not run")
+                self.save("Tests skipped (install declined)")
+                return
+            if ok:
+                v.update(status="passed", last="")
+                self.save("Tests passed")
+                self.desk("build-2", "done", "Tests passed")
+                return
+            v["last"] = f"$ {cmd}\n{clip(out, 900)}"
+            self.save(f"Check failed: {cmd[:60]} (fix round {rnd + 1}/{rounds})" if rnd < rounds else f"Check still failing: {cmd[:60]}")
+            self.desk("build-2", "error", "Found a failure")
+            if rnd >= rounds:
+                break
+            self.bus.emit("handoff", frm="build-2", to="build-1", label="Fix")
+            await self.fix(cmd, out)
+        v["status"] = "failed"
+        self.save("Tests still failing after the fix rounds")
+
+    def files_in(self, text, limit=4):
+        found = []
+        for m in re.finditer(r'([A-Za-z0-9_./\\-]+\.(?:py|js|ts|json|html|css|txt|md))', text):
+            rel = m.group(1).replace("\\", "/")
+            try:  # tracebacks print absolute paths
+                rel_in_root = Path(rel).resolve().relative_to(self.root.resolve()).as_posix() if rel.startswith("/") or ":" in rel[:3] else rel
+            except ValueError:
+                rel_in_root = rel
+            for cand in (rel_in_root, rel.split("/work/")[-1], rel.lstrip("./")):
+                p = self.root / cand
+                try:
+                    p.resolve().relative_to(self.root.resolve())
+                except ValueError:
+                    continue
+                if p.is_file() and ".venv" not in p.parts and cand not in found:
+                    found.append(cand)
+                    break
+            if len(found) >= limit:
+                break
+        return found
+
+    async def fix(self, cmd, out):
+        st = self.state
+        names = self.files_in(cmd + "\n" + out)
+        for it in st["items"]:  # always show the files of the plan too, small
+            if len(names) >= 4:
+                break
+            for f in it["files"]:
+                if f not in names and f.endswith((".py", ".js")) and f in cmd:
+                    names.append(f)
+        shown = "\n\n".join(f"--- {f} ---\n{clip((self.root / f).read_text(encoding='utf-8', errors='replace'), 3500)}" for f in names)
+        user = (f"PROJECT SPEC (excerpt):\n{clip(self.spec, 5000)}\n\nPLAN: {st['summary']}\nFILES: " +
+                ", ".join(f for i in st["items"] for f in i["files"]) +
+                f"\n\nFAILED COMMAND: {cmd}\nOUTPUT:\n{clip(out, 3000)}\n\nFILES INVOLVED:\n{shown or '(none found in the output, use @@ls and @@read)'}")
+        msgs = [{"role": "system", "content": FIX_SYSTEM}, {"role": "user", "content": user}]
+        self.desk("build-1", "thinking", "Reading the failure")
+        for _ in range(3):
+            self.check_stop()
+            reply = await self.llm("coder", msgs, "build-1", "Fixing: " + cmd[:30])
+            results, wrote = [], False
+            for name, arg, body in parse_actions(reply):
+                if name == "done":
+                    break
+                r = await self.ws.execute(name, arg, body, self.search)
+                wrote = wrote or (name == "write" and not r.startswith("ERROR"))
+                if name == "write":
+                    self.desk("build-1", "working", f"Fixed {arg.strip()[:36]}")
+                results.append(r)
+            if wrote:
+                self.save("Applied a fix")
+                return
+            msgs += [{"role": "assistant", "content": reply}, {"role": "user", "content": "\n\n".join(results) or "Write the fixed files with @@write."}]
 
     def check_stop(self):
         if self.stop:

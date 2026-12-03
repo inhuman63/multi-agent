@@ -22,6 +22,16 @@ class FakeRouter:
         self.calls += 1
         sysm, user = msgs[0]["content"], msgs[-1]["content"]
         if "product manager and tech lead" in sysm: return "```markdown\n## Goal\nWeather bot.\n```"
+        if "fix a project that fails" in sysm:
+            first = msgs[1]["content"]
+            assert "FAILED COMMAND: python3 -m unittest discover" in first and "test_calc.py" in first and "AssertionError" in first, first[:900]
+            self.fixes = getattr(self, "fixes", 0) + 1
+            return "@@write calc.py\ndef add(a, b):\n    return a + b\n@@end\n@@done fixed" if self.fixes >= self.need_fixes else "@@read calc.py"
+        if getattr(self, "plan2", False) and "software architect" in sysm: return json.dumps(PLAN2)
+        if getattr(self, "plan2", False) and "Write exactly these files: calc.py" in msgs[1]["content"]:
+            return "@@write calc.py\ndef add(a, b):\n    return a - b\n@@end\n@@done ok"
+        if getattr(self, "plan2", False) and "Write exactly these files: test_calc.py" in msgs[1]["content"]:
+            return "@@write test_calc.py\nimport unittest, calc\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(calc.add(2, 3), 5)\n@@end\n@@done ok"
         if "software architect" in sysm: return "```json\n" + json.dumps(PLAN) + "\n```"
         files = msgs[1]["content"].split("Write exactly these files: ")[1].split("\n")[0].split(", ") if "Write exactly these files" in msgs[1]["content"] else []
         if "SYNTAX CHECK FAILED" in user:
@@ -33,6 +43,9 @@ class FakeRouter:
             out += f"@@write {f}\n{body}@@end\n"
         return out + "@@done ok"
 
+PLAN2 = {"summary": "calc", "dirs": [], "verify": ["python3 -m unittest discover", "rm -rf /"],
+         "items": [{"id": 1, "files": ["calc.py"], "title": "calc", "purpose": "add(a,b)", "depends_on": []},
+                   {"id": 2, "files": ["test_calc.py"], "title": "tests", "purpose": "test add", "depends_on": [1]}]}
 class Chan:
     def __init__(self): self.sent, self.files = [], []
     async def send(self, t): self.sent.append(t)
@@ -43,7 +56,7 @@ async def main():
     tmp = Path(tempfile.mkdtemp()); root = tmp / "hack"; root.mkdir()
     (root / "SPEC.md").write_text("# Todo app\nBuild a CLI todo app in Python with JSON storage and tests.\n")
     cfg = {"roles": {r: [] for r in ("manager", "coder", "writer", "research", "reviewer")},
-           "builder": {"between_items_sec": 0, "min_sleep_sec": 0.05, "steps": 4}}
+           "builder": {"verify": False, "between_items_sec": 0, "min_sleep_sec": 0.05, "steps": 4}}
     chan, router = Chan(), FakeRouter()
     b = Builder(cfg, router, chan, incoming=str(tmp / "inc"), last_file=str(tmp / "last.json"))
 
@@ -100,6 +113,35 @@ async def main():
     assert "Build shuru" in b4b.cmd_build(f"/build {root} weather app in python"); await asyncio.wait_for(b4b.task, 30)
     assert "weather app in python" in (root / "spec" / "SPEC.md").read_text()
 
+    cfg["builder"]["verify"] = True
+    # 3c) the project really gets tested: a bug the model wrote is found by running the tests, fixed, and the tests pass
+    shutil.rmtree(root); root.mkdir(); (root / "SPEC.md").write_text("# calc\nA tiny calculator module with add and unit tests.\n")
+    fr = FakeRouter(); fr.plan2, fr.need_fixes, fr.flaky_syntax = True, 2, False
+    chan.sent.clear(); b6 = Builder(cfg, fr, chan, incoming=str(tmp / "inc"), last_file=str(tmp / "last.json")); b6.start(str(root))
+    await asyncio.wait_for(b6.task, 60)
+    st6 = json.load(open(root / STATE))
+    assert st6["verify"]["commands"] == ["python3 -m unittest discover"], st6["verify"]   # 'rm -rf /' was dropped
+    assert st6["verify"]["status"] == "passed" and (root / "calc.py").read_text().count("a + b") == 1, st6["verify"]
+    assert "PASSED" in (root / PROGRESS).read_text() and "Test: PASSED" in chan.sent[-1], chan.sent[-1]
+    # and when it can not be fixed, it says so honestly
+    shutil.rmtree(root); root.mkdir(); (root / "SPEC.md").write_text("# calc\nA tiny calculator module with add and unit tests.\n")
+    fr = FakeRouter(); fr.plan2, fr.need_fixes, fr.flaky_syntax = True, 99, False
+    cfg["builder"]["verify_rounds"] = 2; chan.sent.clear()
+    b7 = Builder(cfg, fr, chan, incoming=str(tmp / "inc"), last_file=str(tmp / "last.json")); b7.start(str(root)); await asyncio.wait_for(b7.task, 60)
+    assert json.load(open(root / STATE))["verify"]["status"] == "failed" and "FAIL hoyeche" in chan.sent[-1], chan.sent[-1]
+    cfg["builder"].pop("verify_rounds")
+    # requirements.txt + the user says no -> nothing is installed, tests are skipped
+    shutil.rmtree(root); root.mkdir(); (root / "SPEC.md").write_text("# calc\nA tiny calculator module with add and unit tests.\n")
+    fr = FakeRouter(); fr.plan2, fr.need_fixes, fr.flaky_syntax = True, 1, False
+    asked = []
+    class AskChan(Chan):
+        async def ask(self, q): asked.append(q); return "no"
+    b8 = Builder(cfg, fr, AskChan(), incoming=str(tmp / "inc"), last_file=str(tmp / "last.json"))
+    (root / "requirements.txt").write_text("requests\nflask>=2\n"); b8.start(str(root)); await asyncio.wait_for(b8.task, 60)
+    assert asked and "requests" in asked[0] and "flask" in asked[0], asked
+    assert json.load(open(root / STATE))["verify"]["status"] == "skipped" and not (root / ".venv").exists()
+
+    cfg["builder"]["verify"] = False
     # 4) refuses dangerous folders
     for bad in ("/", str(Path.home()), "/etc/x"):
         assert b.start(bad).startswith("❌"), bad

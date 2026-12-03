@@ -80,8 +80,9 @@ What happens:
 1. The manager model reads every `.md`/`.txt` in the folder (also `spec/` and `docs/`) and plans a folder structure and an ordered list of files. The folders are created first.
 2. `PROGRESS.md` (checklist, status, log) and `.agent_state.json` (the real state) are written into that folder and updated after every file. The agents cannot write these two files.
 3. Files are written one by one, each seeing the spec, the plan and the files it depends on. After each file the system checks Python/JSON syntax itself and sends errors back for a fix.
-4. When every free key is rate-limited the build saves, tells you once on Telegram, and sleeps until the first key is free again, then continues exactly where it stopped. It tries every role's models (`builder.roles`), so any key with quota left gets used. If the PC was off, run `/build` with the same folder again, or just start `main.py`: unfinished builds resume by themselves.
-5. At the end you get "Task completed" on Telegram (and the web UI) with PROGRESS.md attached.
+4. **It really runs the project.** After the last file it runs the test commands the plan named (e.g. `python -m unittest discover`), reads the failure output, sends the files involved to a developer model to fix, and runs again, up to `builder.verify_rounds` times. Same loop Claude Code / Codex use. If `requirements.txt` exists it asks you first (yes/no on Telegram or in the UI) and installs only into the project's own `.venv`. At the end it says PASSED, or honestly says it still fails.
+5. When every free key is rate-limited the build saves, tells you once on Telegram, and sleeps until the first key is free again, then continues exactly where it stopped. It tries every role's models (`builder.roles`), so any key with quota left gets used. If the PC was off, run `/build` with the same folder again, or just start `main.py`: unfinished builds resume by themselves.
+6. At the end you get "Task completed" on Telegram (and the web UI) with PROGRESS.md attached.
 
 Other commands: `/progress`, `/stop`, `/go`. Settings are in `config.yaml` under `builder:`. A file that fails 3 times is marked blocked and the rest continue; `/go` retries blocked files.
 

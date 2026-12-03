@@ -80,6 +80,10 @@ builder:
   steps: 8                    # model calls per file at most (normally 1-2)
   max_attempts: 3             # then that file is marked blocked and the rest continue
   between_items_sec: 2
+  verify: true                # after writing, really run the tests, feed failures back to a developer, repeat
+  verify_rounds: 3            # fix rounds before it gives up and tells you honestly
+  install_deps: ask           # ask | auto | off. Packages go into the project's own .venv, never your global Python
+  command_timeout: 300        # seconds per test / install command
   max_sleep_min: 120          # while limits are out it re-checks at least this often
   spec_chars: 9000            # how much of the spec each file-writing call sees
   sandbox_docker_image: ""    # same idea as autopilot: run @@run commands in a throwaway container
