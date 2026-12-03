@@ -202,6 +202,16 @@ class Builder:
         self.task = asyncio.create_task(self._guarded(root, spec_name, spec_text))
         return f"🏗 Build shuru: {root}\nProgress: {root / PROGRESS} (ba /progress)"
 
+    def needs_idea(self, folder):
+        """True when there is nothing to build from yet: no saved plan, no .md in the folder, nothing sent on Telegram."""
+        root, err = check_folder(folder)
+        if err or (root / STATE).is_file() and self._load(root):
+            return False
+        if root.is_dir() and gather_spec(root)[0]:
+            return False
+        inc = Path(self.incoming)
+        return not (inc.is_dir() and any(f.suffix.lower() in SPEC_EXT for f in inc.iterdir()))
+
     def _last(self):
         try:
             return json.load(open(self.last_file, encoding="utf-8")).get("path")
@@ -217,7 +227,7 @@ class Builder:
             st = json.load(open(Path(last) / STATE, encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        if st.get("status") in ("building", "planning", "waiting_limits"):
+        if st.get("status") in ("building", "waiting_limits") and st.get("items"):
             return self.start(last)
         return None
 

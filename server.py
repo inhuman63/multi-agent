@@ -79,6 +79,8 @@ def make_app(bus, chan, outdir, token, allowed_hosts, router=None, builder=None)
             return web.json_response({"ok": False, "message": "The project builder is turned off in config.yaml."}, status=400)
         try:
             d = await request.json()
+            if not str(d.get("spec_text", "")).strip() and not str(d.get("spec_name", "")).strip() and builder.needs_idea(str(d["folder"])):
+                return web.json_response({"ok": False, "need_idea": True, "message": "Folder e kono .md file nai. 'What should it build?' box e project ta ek-dui line e likho, team nijei SPEC.md likhe nibe."}, status=422)
             msg = builder.start(str(d["folder"]), str(d.get("spec_name", "")), str(d.get("spec_text", ""))[:200_000])
         except Exception:
             return web.json_response({"ok": False, "message": "Bad request."}, status=400)

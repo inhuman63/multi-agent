@@ -103,6 +103,10 @@ async def main():
         assert (await http.post(base + "/api/edit", json={"kind": "agent", "id": "manager", "name": "N", "role": "R"})).status == 403
         r = await http.post(base + "/api/build", json={"folder": "/"}, headers=H)
         assert r.status == 422, await r.text()
+        import tempfile
+        empty = tempfile.mkdtemp()
+        r = await http.post(base + "/api/build", json={"folder": empty}, headers=H)
+        j = await r.json(); assert r.status == 422 and j.get("need_idea") and not builder.running(), j
 
         # --- command through the API
         r = await http.post(base + "/api/task", json={"goal": "/status"}, headers={"X-Token": token})

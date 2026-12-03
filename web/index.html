@@ -739,6 +739,7 @@ async function onBuild(e){
       const r = await fetch("/api/build", {method:"POST", headers:{"X-Token":TOKEN, "Content-Type":"application/json"}, body:JSON.stringify({folder, spec_text:spec})});
       const j = await r.json().catch(() => ({message:"The office server refused that."}));
       toast(j.message, !r.ok);
+      if (j.need_idea) $("#pSpec").focus();
     } else demo.build(folder);
   } catch (err){ toast("Could not reach the office server.", true); }
   btn.disabled = false;
